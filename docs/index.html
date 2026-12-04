@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>stageOS</title>
+  <style>
+    :root {
+      --bg: #0a0a0a;
+      --fg: #f0f0f0;
+      --accent: #00ff41;
+      --accent-dim: #00cc33;
+      --border: #2a2a2a;
+      --card: #111111;
+      --muted: #666666;
+    }
+    
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #fafafa;
+        --fg: #1a1a1a;
+        --accent: #006611;
+        --accent-dim: #005500;
+        --border: #dddddd;
+        --card: #ffffff;
+        --muted: #888888;
+      }
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'JetBrains Mono', 'Fira Code', 'Monospace', monospace;
+      background: var(--bg);
+      color: var(--fg);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+      line-height: 1.6;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 720px;
+      text-align: center;
+    }
+
+    .logo {
+      font-size: clamp(2.5rem, 8vw, 5rem);
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      margin-bottom: 0.5rem;
+      background: linear-gradient(90deg, var(--fg) 0%, var(--accent) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .tagline {
+      font-size: clamp(1rem, 2.5vw, 1.25rem);
+      color: var(--muted);
+      margin-bottom: 3rem;
+      font-weight: 400;
+      letter-spacing: 0.02em;
+    }
+
+    .divider {
+      width: 100%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--border), transparent);
+      margin: 2rem 0;
+    }
+
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1.5rem;
+      margin-bottom: 3rem;
+      text-align: left;
+    }
+
+    .info-block {
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 1.5rem;
+      position: relative;
+    }
+
+    .info-block::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .info-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.15em;
+      color: var(--muted);
+      margin-bottom: 0.5rem;
+    }
+
+    .info-value {
+      font-size: 1.1rem;
+      font-weight: 500;
+      color: var(--fg);
+    }
+
+    .download-section {
+      margin-top: 2rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 1rem 2.5rem;
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--bg);
+      background: var(--accent);
+      border: 2px solid var(--accent);
+      cursor: pointer;
+      transition: all 150ms ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .btn::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: var(--accent-dim);
+      transform: translateX(-100%);
+      transition: transform 150ms ease;
+    }
+
+    .btn:hover::before {
+      transform: translateX(0);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 4px;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn span {
+      position: relative;
+      z-index: 1;
+    }
+
+    .btn-icon {
+      width: 1.25em;
+      height: 1.25em;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .version-info {
+      margin-top: 1.5rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .version-info a {
+      color: var(--accent);
+      text-decoration: none;
+      border-bottom: 1px solid transparent;
+      transition: border-color 150ms;
+    }
+
+    .version-info a:hover {
+      border-color: var(--accent);
+    }
+
+    .footer {
+      margin-top: 3rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+      letter-spacing: 0.05em;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .loading .btn {
+      pointer-events: none;
+      opacity: 0.7;
+    }
+
+    .loading .btn::after {
+      content: '';
+      width: 1em;
+      height: 1em;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin-left: 0.5rem;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Brutalist decorative elements */
+    .corner-marks {
+      position: fixed;
+      inset: 2rem;
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    .corner-marks::before,
+    .corner-marks::after,
+    .corner-marks span::before,
+    .corner-marks span::after {
+      content: '';
+      position: absolute;
+      width: 40px;
+      height: 40px;
+      border: 1px solid var(--border);
+    }
+
+    .corner-marks::before { top: 0; left: 0; border-right: none; border-bottom: none; }
+    .corner-marks::after { top: 0; right: 0; border-left: none; border-bottom: none; }
+    .corner-marks span::before { bottom: 0; left: 0; border-right: none; border-top: none; }
+    .corner-marks span::after { bottom: 0; right: 0; border-left: none; border-top: none; }
+  </style>
+</head>
+<body>
+  <div class="corner-marks"><span></span></div>
+  
+  <div class="container">
+    <h1 class="logo">stageOS</h1>
+    <p class="tagline">Runtime environment for live visual performance</p>
+    
+    <div class="divider"></div>
+
+    <div class="info-grid">
+      <div class="info-block">
+        <div class="info-label">Status</div>
+        <div class="info-value" id="status">Carregando...</div>
+      </div>
+      <div class="info-block">
+        <div class="info-label">Versão</div>
+        <div class="info-value" id="version">—</div>
+      </div>
+      <div class="info-block">
+        <div class="info-label">Publicado</div>
+        <div class="info-value" id="published">—</div>
+      </div>
+      <div class="info-block">
+        <div class="info-label">Plataforma</div>
+        <div class="info-value">Windows x64</div>
+      </div>
+    </div>
+
+    <div class="download-section">
+      <button class="btn" id="downloadBtn" disabled>
+        <svg class="btn-icon" viewBox="0 0 24 24">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path>
+        </svg>
+        <span>Baixar Instalador</span>
+      </button>
+      <p class="version-info" id="releaseInfo">
+        <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener">Ver todos os releases no GitHub</a>
+      </p>
+    </div>
+
+    <div class="footer">
+      <p>stageOS — Built with Electron + React + TypeScript</p>
+      <p>© 2025 DyFuchs. Open source under MIT License.</p>
+    </div>
+  </div>
+
+  <script>
+    (async function() {
+      const btn = document.getElementById('downloadBtn');
+      const statusEl = document.getElementById('status');
+      const versionEl = document.getElementById('version');
+      const publishedEl = document.getElementById('published');
+      const releaseInfoEl = document.getElementById('releaseInfo');
+
+      try {
+        const res = await fetch('https://api.github.com/repos/DyFuchs/stageOS/releases/latest', {
+          headers: { 'Accept': 'application/vnd.github.v3+json' }
+        });
+        
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        
+        const release = await res.json();
+        
+        // Find Windows installer asset
+        const asset = release.assets.find(a => 
+          a.name.endsWith('.exe') || a.name.endsWith('.msi')
+        );
+        
+        if (asset) {
+          btn.onclick = () => window.location.href = asset.browser_download_url;
+          btn.disabled = false;
+          
+          versionEl.textContent = release.tag_name.replace(/^v/, '');
+          publishedEl.textContent = new Date(release.published_at).toLocaleDateString('pt-BR');
+          statusEl.textContent = 'Disponível';
+          statusEl.style.color = 'var(--accent)';
+          
+          releaseInfoEl.innerHTML = `
+            ${release.name ? `<strong>${release.name}</strong><br>` : ''}
+            <a href="${release.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
+          `;
+        } else {
+          statusEl.textContent = 'Sem instalador Windows';
+          statusEl.style.color = '#ff6b6b';
+          btn.textContent = 'Nenhum asset .exe/.msi';
+          releaseInfoEl.innerHTML = `
+            <a href="${release.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
+          `;
+        }
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = 'Erro ao carregar';
+        statusEl.style.color = '#ff6b6b';
+        btn.textContent = 'Erro';
+        releaseInfoEl.innerHTML = `
+          <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener">
+            Ver releases manualmente no GitHub →
+          </a>
+        `;
+      }
+    })();
+  </script>
+</body>
+</html>
