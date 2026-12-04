@@ -1,6 +1,7 @@
 {
   "name": "stageos",
-  "version": "1.2.0",
+  "version": "1.2.1",
+  "author": "DyFuchs",
   "description": "STAGE//OS — Aplicativo Desktop agnóstico e colaborativo para Gestão de Eventos (Windows & macOS)",
   "main": "electron/main.js",
   "scripts": {
@@ -22,7 +23,8 @@
   },
   "build": {
     "appId": "com.stageos.eventmanager",
-    "productName": "STAGE OS",
+    "productName": "STAGE-OS",
+    "artifactName": "STAGE-OS-${version}-${os}-${arch}.${ext}",
     "directories": {
       "output": "dist"
     },
