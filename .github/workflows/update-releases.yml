@@ -28,7 +28,7 @@ jobs:
         run: |
           # Usa GITHUB_TOKEN autenticado (rate limit 5000/h)
           releases=$(gh api repos/${{ github.repository }}/releases --paginate --jq 'map(select(.draft == false and .prerelease == false))')
-          echo "$releases" > releases.json
+          echo "$releases" > docs/releases.json
           echo "releases_json<<EOF" >> $GITHUB_OUTPUT
           echo "$releases" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
@@ -37,8 +37,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet releases.json; then
-            git add releases.json
+          if ! git diff --quiet docs/releases.json; then
+            git add docs/releases.json
             git commit -m "chore: update releases.json [skip ci]"
             git push
           else
