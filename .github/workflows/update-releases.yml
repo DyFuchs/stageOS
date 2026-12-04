@@ -23,6 +23,8 @@ jobs:
 
       - name: Fetch releases via API
         id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Usa GITHUB_TOKEN autenticado (rate limit 5000/h)
           releases=$(gh api repos/${{ github.repository }}/releases --paginate --jq 'map(select(.draft == false and .prerelease == false))')
