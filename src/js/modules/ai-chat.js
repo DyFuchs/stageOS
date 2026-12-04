@@ -441,6 +441,30 @@ export function handleIncomingAiEvent(msg) {
     });
   } else if (msg.type === "ai-direct-res" && msg.targetPeerId === store.session.sessionId && msg.message) {
     appendDirectMsg(proj, msg.botId, msg.message);
+  } else if (msg.type === "ai-bulk-delete" && msg.deletedIds && Array.isArray(msg.deletedIds)) {
+    // Handle bulk deletion from another peer
+    const deletedSet = new Set(msg.deletedIds);
+    if (msg.channel === "general") {
+      ai.general = ai.general.filter(m => !deletedSet.has(m.id));
+    } else if (msg.channel === "direct" && msg.botId) {
+      if (ai.direct[msg.botId]) {
+        ai.direct[msg.botId] = ai.direct[msg.botId].filter(m => !deletedSet.has(m.id));
+      }
+    }
+    store.save(false, true);
+    refreshIfActive();
+  } else if (msg.type === "team-bulk-delete" && msg.deletedIds && Array.isArray(msg.deletedIds)) {
+    // Handle bulk deletion from Team Chat
+    const deletedSet = new Set(msg.deletedIds);
+    const proj = store.getActiveProject();
+    if (proj && proj.team && proj.team.chats) {
+      const chat = proj.team.chats.find(c => c.id === msg.chatId);
+      if (chat && chat.messages) {
+        chat.messages = chat.messages.filter(m => !deletedSet.has(m.id));
+        store.save(false, true);
+        refreshIfActive();
+      }
+    }
   }
 }
 
@@ -466,6 +490,10 @@ export function renderAiChat(root, ui, appInfo) {
   const activeMsgs = isGeneral
     ? ai.general
     : (activeBot ? (ai.direct[activeBot.id] || []) : []);
+
+  // Phase 3: Multi-select state
+  if (!window.aiChatMultiSelect) window.aiChatMultiSelect = { selectedMsgIds: new Set(), mode: false };
+  const multiSelect = window.aiChatMultiSelect;
 
   const anyThinking = isGeneral
     ? thinkingBots.size > 0
@@ -528,9 +556,14 @@ export function renderAiChat(root, ui, appInfo) {
                   : `Dono: ${esc(activeBot.ownerName)} • Modelo: ${esc(activeBot.model)} • Ações: ${activeBot.isMine || activeBot.allowOthersExecuteActions ? "Permitidas" : "Somente leitura"}`}
               </div>
             </div>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-              <input type="checkbox" id="chkShowReason" ${s.aiShowReasoning ? "checked" : ""}> Mostrar raciocínio
-            </label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${!multiSelect.mode ? `
+                <button class="btn btn-sm" id="aiMultiSelectBtn" title="Selecionar múltiplas mensagens">☑ Selecionar</button>
+              ` : ""}
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="chkShowReason" ${s.aiShowReasoning ? "checked" : ""}> Mostrar raciocínio
+              </label>
+            </div>
           </div>
 
           <div class="ai-messages" id="aiMsgs">
@@ -540,8 +573,10 @@ export function renderAiChat(root, ui, appInfo) {
                 : isMineHuman ? "user"
                 : m.senderType === "bot" ? (m.ownerId === store.session.sessionId ? "assistant" : "bot-remote")
                 : "assistant";
+              const isSelected = multiSelect.selectedMsgIds.has(m.id);
               return `
-                <div class="ai-msg ${cls}">
+                <div class="ai-msg ${cls} ${isSelected ? "selected" : ""}" data-msg-id="${esc(m.id)}">
+                  ${multiSelect.mode ? `<input type="checkbox" class="msg-select-checkbox" data-msg-id="${esc(m.id)}" ${isSelected ? "checked" : ""}>` : ""}
                   ${m.senderType !== "system" ? `
                     <div class="ai-msg-meta">
                       <strong style="color:${m.color || "var(--neon-cyan)"};">
@@ -568,6 +603,14 @@ export function renderAiChat(root, ui, appInfo) {
               </div>
             `}
           </div>
+
+          ${multiSelect.mode ? `
+            <div class="bulk-actions-bar" id="aiBulkActions">
+              <span class="bulk-count">${multiSelect.selectedIds.size} selecionada(s)</span>
+              <button class="btn btn-danger btn-sm" id="aiBulkDelete">🗑 Excluir Selecionadas</button>
+              <button class="btn btn-ghost btn-sm" id="aiCancelMulti">Cancelar</button>
+            </div>
+          ` : ""}
 
           <div class="ai-loading-bar ${anyThinking ? "active" : ""}">
             <div class="ai-loading-fill"></div>
@@ -613,6 +656,51 @@ export function renderAiChat(root, ui, appInfo) {
 
   root.querySelectorAll("[data-gtgt]").forEach(btn => {
     btn.onclick = () => { generalTargetBotId = btn.dataset.gtgt; renderAiChat(root, ui, appInfo); };
+  });
+
+  // Phase 3: Multi-select handlers
+  const multiSelectBtn = root.querySelector("#aiMultiSelectBtn");
+  if (multiSelectBtn) {
+    multiSelectBtn.onclick = () => {
+      multiSelect.mode = true;
+      renderAiChat(root, ui, appInfo);
+    };
+  }
+
+  const bulkDeleteBtn = root.querySelector("#aiBulkDelete");
+  const cancelMultiBtn = root.querySelector("#aiCancelMulti");
+  if (bulkDeleteBtn) {
+    bulkDeleteBtn.onclick = () => bulkDeleteMessages(root, ui, proj, isGeneral, activeBot);
+  }
+  if (cancelMultiBtn) {
+    cancelMultiBtn.onclick = () => {
+      multiSelect.mode = false;
+      multiSelect.selectedMsgIds.clear();
+      renderAiChat(root, ui, appInfo);
+    };
+  }
+
+  // Click on message to toggle selection (only in multi-select mode)
+  root.querySelectorAll(".ai-msg[data-msg-id]").forEach(el => {
+    el.onclick = (e) => {
+      if (multiSelect.mode && !e.target.closest(".msg-select-checkbox")) {
+        const msgId = el.dataset.msgId;
+        if (multiSelect.selectedMsgIds.has(msgId)) multiSelect.selectedMsgIds.delete(msgId);
+        else multiSelect.selectedMsgIds.add(msgId);
+        renderAiChat(root, ui, appInfo);
+      }
+    };
+  });
+
+  // Checkbox changes
+  root.querySelectorAll(".msg-select-checkbox").forEach(chk => {
+    chk.onchange = (e) => {
+      e.stopPropagation();
+      const msgId = chk.dataset.msgId;
+      if (chk.checked) multiSelect.selectedMsgIds.add(msgId);
+      else multiSelect.selectedMsgIds.delete(msgId);
+      renderAiChat(root, ui, appInfo);
+    };
   });
 
   const sendMsg = () => {
@@ -786,4 +874,37 @@ function bindPolicyEvents(root, ui, s, pol, appInfo) {
       collab.broadcastBotInfo();
     };
   });
+}
+
+// Phase 3: Bulk delete messages for AI Chat
+async function bulkDeleteMessages(root, ui, proj, isGeneral, activeBot) {
+  if (multiSelect.selectedMsgIds.size === 0) return;
+  
+  const confirmed = confirm(`Excluir ${multiSelect.selectedMsgIds.size} mensagem(ns) selecionada(s)? Esta ação não pode ser desfeita.`);
+  if (!confirmed) return;
+
+  const deletedIds = Array.from(multiSelect.selectedMsgIds);
+  const ai = ensureAiChat(proj);
+  
+  if (isGeneral) {
+    ai.general = ai.general.filter(m => !multiSelect.selectedMsgIds.has(m.id));
+  } else if (activeBot) {
+    if (ai.direct[activeBot.id]) {
+      ai.direct[activeBot.id] = ai.direct[activeBot.id].filter(m => !multiSelect.selectedMsgIds.has(m.id));
+    }
+  }
+  
+  multiSelect.mode = false;
+  multiSelect.selectedMsgIds.clear();
+  store.save(true, true);
+  
+  // Broadcast deletion to collaborators
+  if (isGeneral) {
+    collab.send({ type: "ai-bulk-delete", channel: "general", deletedIds });
+  } else if (activeBot) {
+    collab.send({ type: "ai-bulk-delete", channel: "direct", botId: activeBot.id, deletedIds });
+  }
+  
+  ui.toast(`${deletedIds.length} mensagem(s) excluída(s).`);
+  renderAiChat(root, ui, { ...store.state.settings });
 }

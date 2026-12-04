@@ -210,3 +210,47 @@ class Store {
 }
 
 export const store = new Store();
+
+// ==================== PERMISSION HELPERS (Phase 2) ====================
+const ROLE_HIERARCHY = {
+  owner: 4,
+  admin: 3,
+  moderator: 2,
+  member: 1,
+  guest: 0
+};
+
+function getMemberRole(project, sessionId) {
+  if (!project?.team?.members) return 'guest';
+  const me = project.team.members.find(m => m.id === sessionId);
+  return me?.role || 'member';
+}
+
+function roleLevel(role) {
+  return ROLE_HIERARCHY[role] ?? 0;
+}
+
+function canManageRoles(actorRole, targetRole) {
+  return roleLevel(actorRole) > roleLevel(targetRole);
+}
+
+function canEditMessage({ authorId, actorId, actorRole, maxAgeMs = 15 * 60 * 1000, timestamp }) {
+  if (actorId === authorId) {
+    if (timestamp && Date.now() - new Date(timestamp).getTime() > maxAgeMs) return false;
+    return true;
+  }
+  return roleLevel(actorRole) >= ROLE_HIERARCHY.moderator;
+}
+
+function canDeleteMessage({ authorId, actorId, actorRole }) {
+  if (actorId === authorId) return true;
+  return roleLevel(actorRole) >= ROLE_HIERARCHY.admin;
+}
+
+store.helpers = {
+  roleLevel,
+  getMemberRole,
+  canManageRoles,
+  canEditMessage,
+  canDeleteMessage
+};

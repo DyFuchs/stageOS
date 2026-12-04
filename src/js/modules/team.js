@@ -7,6 +7,9 @@ const unlockedGroups = new Set(["grp-geral"]);
 let connectFromNodeId = null;
 let boardCam = { x: 60, y: 40, scale: 1 };
 
+// Phase 3: Multi-select state for Team Chat
+let teamChatMultiSelect = { selectedTeamMsgIds: new Set(), mode: false };
+
 export function openDirectChatWith(targetName) {
   const proj = store.getActiveProject();
   if (!proj || !targetName) return;
@@ -171,6 +174,7 @@ export function renderTeam(root, ui) {
         <button class="seg-btn ${teamSubTab === "summary" ? "active" : ""}" id="tsSum">👥 Resumo da Equipe</button>
         <button class="seg-btn ${teamSubTab === "chat" ? "active" : ""}" id="tsChat">💬 Chat & Grupos (${team.chats.length})</button>
         <button class="seg-btn ${teamSubTab === "board" ? "active" : ""}" id="tsBoard">📌 Mural & Mind Map (${team.board.nodes.length})</button>
+        <button class="seg-btn ${teamSubTab === "roles" ? "active" : ""}" id="tsRoles">🔐 Roles & Permissions</button>
       </div>
       <div class="toolbar-group" id="teamSubActions"></div>
     </div>
@@ -180,6 +184,7 @@ export function renderTeam(root, ui) {
   root.querySelector("#tsSum").onclick = () => { teamSubTab = "summary"; renderTeam(root, ui); };
   root.querySelector("#tsChat").onclick = () => { teamSubTab = "chat"; renderTeam(root, ui); };
   root.querySelector("#tsBoard").onclick = () => { teamSubTab = "board"; renderTeam(root, ui); };
+  root.querySelector("#tsRoles").onclick = () => { teamSubTab = "roles"; renderTeam(root, ui); };
 
   const body = root.querySelector("#teamBody");
   const acts = root.querySelector("#teamSubActions");
@@ -194,6 +199,8 @@ export function renderTeam(root, ui) {
     acts.querySelector("#btnNewDm").onclick = () => openPrivateChatModal(ui, team);
     acts.querySelector("#btnNewGrp").onclick = () => openNewGroupModal(ui);
     renderTeamChat(body, team, ui);
+  } else if (teamSubTab === "roles") {
+    renderRolesTab(body, team, ui);
   } else {
     acts.innerHTML = `
       <button class="btn btn-sm btn-neon" id="btnAddSticky">+ Nova Nota no Mural</button>
@@ -306,32 +313,47 @@ function renderTeamChat(container, team, ui) {
               <strong style="font-size:15px;">${current.type === "dm" ? "✉" : "#"} ${esc(current.name)}</strong>
               <div style="font-size:11px;color:var(--muted);">Admins: ${esc((current.admins || []).join(", ") || "—")} ${current.password ? "• 🔒 Com senha" : ""}</div>
             </div>
-            ${isAdmin && current.id !== "grp-geral" ? `<button class="btn btn-sm btn-danger" id="btnDelChat">Excluir</button>` : ""}
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${isAdmin && current.id !== "grp-geral" ? `<button class="btn btn-sm btn-danger" id="btnDelChat">Excluir</button>` : ""}
+              ${!teamChatMultiSelect.mode ? `<button class="btn btn-sm" id="teamMultiSelectBtn" title="Selecionar múltiplas mensagens">☑ Selecionar</button>` : ""}
+            </div>
           </div>
 
           <div class="chat-feed" id="chatFeed">
-            ${(current.messages || []).map(m => `
-              <div class="chat-bubble ${m.author === myName ? "mine" : ""}">
-                <div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;margin-bottom:3px;">
-                  <strong style="color:${m.color || "var(--neon-cyan)"};">${esc(m.author)}</strong>
-                  <span class="mono" style="color:var(--muted);">${esc(m.ts)}</span>
+            ${(current.messages || []).map(m => {
+              const isSelected = teamChatMultiSelect.selectedTeamMsgIds.has(m.id);
+              return `
+                <div class="chat-bubble ${m.author === myName ? "mine" : ""} ${isSelected ? "selected" : ""}" data-msg-id="${esc(m.id)}">
+                  ${teamChatMultiSelect.mode ? `<input type="checkbox" class="msg-select-checkbox" data-msg-id="${esc(m.id)}" ${isSelected ? "checked" : ""}>` : ""}
+                  <div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;margin-bottom:3px;">
+                    <strong style="color:${m.color || "var(--neon-cyan)"};">${esc(m.author)}</strong>
+                    <span class="mono" style="color:var(--muted);">${esc(m.ts)}</span>
+                  </div>
+                  <div>${formatRichText(m.text || "")}</div>
+                  ${m.link ? `
+                    <div class="chat-link-card">
+                      <span>🔗 <strong>${esc(m.link.title || m.link.url)}</strong></span>
+                      <button class="btn btn-sm btn-neon" data-chat-open="${esc(m.link.url)}">Abrir ↗</button>
+                    </div>
+                  ` : ""}
+                  ${m.file ? `
+                    <div class="chat-link-card" style="background:rgba(168,85,247,0.14);border-color:rgba(168,85,247,0.45);">
+                      <span>📎 <strong>${esc(m.file.name)}</strong> <span style="color:var(--muted);">(${esc(m.file.size)})</span></span>
+                      ${m.file.dataUrl ? `<a class="btn btn-sm" href="${m.file.dataUrl}" download="${esc(m.file.name)}">⬇ Baixar</a>` : ""}
+                    </div>
+                  ` : ""}
                 </div>
-                <div>${formatRichText(m.text || "")}</div>
-                ${m.link ? `
-                  <div class="chat-link-card">
-                    <span>🔗 <strong>${esc(m.link.title || m.link.url)}</strong></span>
-                    <button class="btn btn-sm btn-neon" data-chat-open="${esc(m.link.url)}">Abrir ↗</button>
-                  </div>
-                ` : ""}
-                ${m.file ? `
-                  <div class="chat-link-card" style="background:rgba(168,85,247,0.14);border-color:rgba(168,85,247,0.45);">
-                    <span>📎 <strong>${esc(m.file.name)}</strong> <span style="color:var(--muted);">(${esc(m.file.size)})</span></span>
-                    ${m.file.dataUrl ? `<a class="btn btn-sm" href="${m.file.dataUrl}" download="${esc(m.file.name)}">⬇ Baixar</a>` : ""}
-                  </div>
-                ` : ""}
-              </div>
-            `).join("") || `<div style="color:var(--muted);margin:auto;">Nenhuma mensagem ainda. Comece a conversa!</div>`}
+              `;
+            }).join("") || `<div style="color:var(--muted);margin:auto;">Nenhuma mensagem ainda. Comece a conversa!</div>`}
           </div>
+
+          ${teamChatMultiSelect.mode ? `
+            <div class="bulk-actions-bar" id="teamBulkActions">
+              <span class="bulk-count">${teamChatMultiSelect.selectedIds.size} selecionada(s)</span>
+              <button class="btn btn-danger btn-sm" id="teamBulkDelete">🗑 Excluir Selecionadas</button>
+              <button class="btn btn-ghost btn-sm" id="teamCancelMulti">Cancelar</button>
+            </div>
+          ` : ""}
 
           <div style="padding-top:8px;border-top:1px solid var(--border);">
             <div class="chat-fmt-bar">
@@ -379,6 +401,51 @@ function renderTeamChat(container, team, ui) {
       store.save(true);
     };
   }
+
+  // Phase 3: Multi-select handlers for Team Chat
+  const teamMultiBtn = container.querySelector("#teamMultiSelectBtn");
+  if (teamMultiBtn) {
+    teamMultiBtn.onclick = () => {
+      teamChatMultiSelect.mode = true;
+      renderTeamChat(container, team, ui);
+    };
+  }
+
+  const teamBulkDeleteBtn = container.querySelector("#teamBulkDelete");
+  const teamCancelMultiBtn = container.querySelector("#teamCancelMulti");
+  if (teamBulkDeleteBtn) {
+    teamBulkDeleteBtn.onclick = () => teamBulkDeleteMessages(container, ui, team, current);
+  }
+  if (teamCancelMultiBtn) {
+    teamCancelMultiBtn.onclick = () => {
+      teamChatMultiSelect.mode = false;
+      teamChatMultiSelect.selectedTeamMsgIds.clear();
+      renderTeamChat(container, team, ui);
+    };
+  }
+
+  // Click on message to toggle selection (only in multi-select mode)
+  container.querySelectorAll(".chat-bubble[data-msg-id]").forEach(el => {
+    el.onclick = (e) => {
+      if (teamChatMultiSelect.mode && !e.target.closest(".msg-select-checkbox")) {
+        const msgId = el.dataset.msgId;
+        if (teamChatMultiSelect.selectedTeamMsgIds.has(msgId)) teamChatMultiSelect.selectedTeamMsgIds.delete(msgId);
+        else teamChatMultiSelect.selectedTeamMsgIds.add(msgId);
+        renderTeamChat(container, team, ui);
+      }
+    };
+  });
+
+  // Checkbox changes
+  container.querySelectorAll(".msg-select-checkbox").forEach(chk => {
+    chk.onchange = (e) => {
+      e.stopPropagation();
+      const msgId = chk.dataset.msgId;
+      if (chk.checked) teamChatMultiSelect.selectedTeamMsgIds.add(msgId);
+      else teamChatMultiSelect.selectedTeamMsgIds.delete(msgId);
+      renderTeamChat(container, team, ui);
+    };
+  });
 
   container.querySelectorAll("[data-chat-open]").forEach(btn => {
     btn.onclick = () => {
@@ -798,6 +865,131 @@ function renderTeamBoard(container, team, ui) {
         n.image = url;
         store.save(true);
       });
+    };
+  });
+}
+
+// Phase 3: Bulk delete messages for Team Chat
+function teamBulkDeleteMessages(container, ui, team, currentChat) {
+  if (teamChatMultiSelect.selectedTeamMsgIds.size === 0) return;
+  
+  const confirmed = confirm(`Excluir ${teamChatMultiSelect.selectedTeamMsgIds.size} mensagem(ns) selecionada(s)? Esta ação não pode ser desfeita.`);
+  if (!confirmed) return;
+
+  const deletedIds = Array.from(teamChatMultiSelect.selectedTeamMsgIds);
+  currentChat.messages = currentChat.messages.filter(m => !teamChatMultiSelect.selectedTeamMsgIds.has(m.id));
+  
+  teamChatMultiSelect.mode = false;
+  teamChatMultiSelect.selectedTeamMsgIds.clear();
+  store.save(true, true);
+  
+  // Broadcast deletion to collaborators
+  collab.send({ type: "team-bulk-delete", chatId: currentChat.id, deletedIds });
+  
+  ui.toast(`${deletedIds.length} mensagem(s) excluída(s).`);
+  renderTeamChat(container, team, ui);
+}
+
+// Phase 2: Roles & Permissions tab
+function renderRolesTab(container, team, ui) {
+  team.roles = team.roles || { admin: {}, member: {}, viewer: {} };
+  team.members = team.members || [];
+  const me = store.session.name;
+  const myMember = team.members.find(m => m.id === me);
+  const isAdmin = myMember?.role === "admin";
+
+  if (!isAdmin) {
+    container.innerHTML = `<div class="card"><p>Você não tem permissão para gerenciar roles.</p></div>`;
+    return;
+  }
+
+  const allPerms = [
+    "canInvite",
+    "canKick",
+    "canManageRoles",
+    "canEditMessages",
+    "canDeleteMessages",
+    "canCreateChats",
+    "canManageBoard",
+    "canViewAnalytics",
+    "canExportData"
+  ];
+
+  const roleOptions = [
+    { id: "admin", label: "👑 Admin" },
+    { id: "member", label: "👤 Member" },
+    { id: "viewer", label: "👁 Viewer" }
+  ];
+
+  container.innerHTML = `
+    <div class="roles-tab">
+      <div class="card">
+        <h3>Matriz de Permissões</h3>
+        <div class="perm-matrix" id="permMatrix"></div>
+      </div>
+      <div class="card">
+        <h3>Atribuição de Roles</h3>
+        <div id="roleAssign"></div>
+      </div>
+    </div>
+  `;
+
+  // Render permission matrix
+  const matrixEl = container.querySelector("#permMatrix");
+  matrixEl.innerHTML = `
+    <table class="perm-table">
+      <thead>
+        <tr><th>Permissão</th><th>Admin</th><th>Member</th><th>Viewer</th></tr>
+      </thead>
+      <tbody>
+        ${allPerms.map(p => `
+          <tr>
+            <td>${p}</td>
+            ${roleOptions.map(r => `
+              <td>
+                <input type="checkbox" class="perm-chk" data-role="${r.id}" data-perm="${p}" ${team.roles[r.id]?.[p] ? "checked" : ""}>
+              </td>
+            `).join("")}
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+
+  // Handle permission changes
+  container.querySelectorAll(".perm-chk").forEach(chk => {
+    chk.onchange = () => {
+      const role = chk.dataset.role;
+      const perm = chk.dataset.perm;
+      team.roles[role][perm] = chk.checked;
+      store.save(true);
+      collab.broadcastTeamPermChange(role, team.roles[role]);
+    };
+  });
+
+  // Render role assignment
+  const assignEl = container.querySelector("#roleAssign");
+  const membersList = team.members.length > 0 ? team.members : [{ id: me, name: me, role: "admin" }];
+  assignEl.innerHTML = membersList.map(m => `
+    <div class="role-assign-row">
+      <span>${esc(m.name || m.id)}</span>
+      <select class="role-assign" data-member-id="${esc(m.id)}">
+        ${roleOptions.map(r => `<option value="${r.id}" ${m.role === r.id ? "selected" : ""}>${r.label}</option>`).join("")}
+      </select>
+    </div>
+  `).join("");
+
+  // Handle role assignment changes
+  container.querySelectorAll(".role-assign").forEach(sel => {
+    sel.onchange = () => {
+      const memberId = sel.dataset.memberId;
+      const role = sel.value;
+      const member = team.members.find(m => m.id === memberId);
+      if (member) {
+        member.role = role;
+        store.save(true);
+        collab.broadcastTeamRoleAssign(memberId, role);
+      }
     };
   });
 }

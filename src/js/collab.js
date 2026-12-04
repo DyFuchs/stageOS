@@ -228,6 +228,16 @@ class CollabEngine {
     else this.send({ type: "window-update", user: this.getMe(), windowState: winState });
   }
 
+  broadcastTeamPermChange(role, perms) {
+    if (!this.connectedWs) return;
+    this.send({ type: "team-perm-change", role, perms });
+  }
+
+  broadcastTeamRoleAssign(memberId, role) {
+    if (!this.connectedWs) return;
+    this.send({ type: "team-role-assign", memberId, role });
+  }
+
   ensurePeer(senderId, user) {
     let p = this.peers.get(senderId);
     if (!p) {
@@ -312,6 +322,26 @@ class CollabEngine {
       this.renderHub();
     } else if (msg.type === "sync-projects" && Array.isArray(msg.projects)) {
       if (this.onRemoteState) this.onRemoteState(msg.projects, msg.activeProjectId);
+    } else if (msg.type === "team-perm-change" && msg.role && msg.perms) {
+      // Handle permission matrix changes from another peer
+      const proj = store.getActiveProject();
+      if (proj && proj.team) {
+        proj.team.roles = proj.team.roles || { admin: {}, member: {}, viewer: {} };
+        proj.team.roles[msg.role] = { ...proj.team.roles[msg.role], ...msg.perms };
+        store.save(false, true);
+        if (this.onTeamPermChange) this.onTeamPermChange(msg.role, msg.perms);
+      }
+    } else if (msg.type === "team-role-assign" && msg.memberId && msg.role) {
+      // Handle role assignment changes from another peer
+      const proj = store.getActiveProject();
+      if (proj && proj.team && proj.team.members) {
+        const member = proj.team.members.find(m => m.id === msg.memberId);
+        if (member) {
+          member.role = msg.role;
+          store.save(false, true);
+          if (this.onTeamRoleAssign) this.onTeamRoleAssign(msg.memberId, msg.role);
+        }
+      }
     }
   }
 

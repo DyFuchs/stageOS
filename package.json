@@ -11,7 +11,8 @@
     "build:mac": "electron-builder --mac",
     "build:all": "electron-builder -mw",
     "cli": "node cli/stageos-cli.js",
-    "mcp": "node mcp/stageos-mcp.js"
+    "mcp": "node mcp/stageos-mcp.js",
+    "health-check": "node scripts/health-check.js"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",
