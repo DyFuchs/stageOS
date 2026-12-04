@@ -95,7 +95,7 @@
       "icon": "assets/icon.png"
     },
     "dmg": {
-      "title": "STAGE//OS ${version}",
+      "title": "STAGE OS ${version} ${arch}",
       "background": "assets/dmg-bg.png",
       "iconSize": 84,
       "window": {
