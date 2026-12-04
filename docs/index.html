@@ -306,20 +306,32 @@
       const releaseInfoEl = document.getElementById('releaseInfo');
 
       try {
-        const res = await fetch('https://api.github.com/repos/DyFuchs/stageOS/releases/latest', {
+        // Fetch ALL releases to find the latest with Windows installer
+        const res = await fetch('https://api.github.com/repos/DyFuchs/stageOS/releases?per_page=10', {
           headers: { 'Accept': 'application/vnd.github.v3+json' }
         });
         
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         
-        const release = await res.json();
+        const releases = await res.json();
         
-        // Find Windows installer asset
-        const asset = release.assets.find(a => 
-          a.name.endsWith('.exe') || a.name.endsWith('.msi')
-        );
+        // Find first release (newest first) that has .exe or .msi asset
+        let release = null;
+        let asset = null;
         
-        if (asset) {
+        for (const r of releases) {
+          if (r.draft || r.prerelease) continue; // skip drafts and prereleases
+          const winAsset = r.assets.find(a => 
+            a.name.endsWith('.exe') || a.name.endsWith('.msi')
+          );
+          if (winAsset) {
+            release = r;
+            asset = winAsset;
+            break;
+          }
+        }
+        
+        if (release && asset) {
           btn.onclick = () => window.location.href = asset.browser_download_url;
           btn.disabled = false;
           
@@ -332,13 +344,19 @@
             ${release.name ? `<strong>${release.name}</strong><br>` : ''}
             <a href="${release.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
           `;
-        } else {
+        } else if (releases.length > 0) {
+          // Fallback: show latest release even without Windows installer
+          const latest = releases[0];
           statusEl.textContent = 'Sem instalador Windows';
           statusEl.style.color = '#ff6b6b';
           btn.textContent = 'Nenhum asset .exe/.msi';
+          versionEl.textContent = latest.tag_name.replace(/^v/, '');
+          publishedEl.textContent = new Date(latest.published_at).toLocaleDateString('pt-BR');
           releaseInfoEl.innerHTML = `
-            <a href="${release.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
+            <a href="${latest.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
           `;
+        } else {
+          throw new Error('Nenhum release encontrado');
         }
       } catch (err) {
         console.error(err);
