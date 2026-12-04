@@ -10,6 +10,8 @@
       --fg: #f0f0f0;
       --accent: #00ff41;
       --accent-dim: #00cc33;
+      --accent-alt: #ff6b00;
+      --accent-alt-dim: #cc5500;
       --border: #2a2a2a;
       --card: #111111;
       --muted: #666666;
@@ -21,36 +23,28 @@
         --fg: #1a1a1a;
         --accent: #006611;
         --accent-dim: #005500;
+        --accent-alt: #cc5500;
+        --accent-alt-dim: #aa4400;
         --border: #dddddd;
         --card: #ffffff;
         --muted: #888888;
       }
     }
 
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
       font-family: 'JetBrains Mono', 'Fira Code', 'Monospace', monospace;
       background: var(--bg);
       color: var(--fg);
       min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
       padding: 2rem;
       line-height: 1.6;
     }
 
-    .container {
-      width: 100%;
-      max-width: 720px;
-      text-align: center;
-    }
+    .container { width: 100%; max-width: 960px; margin: 0 auto; }
+
+    .header { text-align: center; margin-bottom: 3rem; }
 
     .logo {
       font-size: clamp(2.5rem, 8vw, 5rem);
@@ -63,232 +57,154 @@
       background-clip: text;
     }
 
-    .tagline {
-      font-size: clamp(1rem, 2.5vw, 1.25rem);
-      color: var(--muted);
-      margin-bottom: 3rem;
-      font-weight: 400;
-      letter-spacing: 0.02em;
-    }
+    .tagline { font-size: clamp(1rem, 2.5vw, 1.25rem); color: var(--muted); font-weight: 400; letter-spacing: 0.02em; }
 
-    .divider {
-      width: 100%;
-      height: 2px;
-      background: linear-gradient(90deg, transparent, var(--border), transparent);
-      margin: 2rem 0;
-    }
+    .divider { width: 100%; height: 2px; background: linear-gradient(90deg, transparent, var(--border), transparent); margin: 2rem 0; }
 
-    .info-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 1.5rem;
-      margin-bottom: 3rem;
-      text-align: left;
-    }
+    .downloads-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 3rem; }
 
-    .info-block {
+    .platform-card {
       background: var(--card);
       border: 1px solid var(--border);
       padding: 1.5rem;
       position: relative;
     }
+    .platform-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); }
+    .platform-card.mac::before { background: var(--accent-alt); }
 
-    .info-block::before {
-      content: '';
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 2px;
-      background: var(--accent);
+    .platform-header { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+    .platform-icon { width: 1.5em; height: 1.5em; stroke: currentColor; fill: none; stroke-width: 2; }
+    .platform-title { font-size: 1.1rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; }
+    .platform-card.mac .platform-title { color: var(--accent-alt); }
+
+    .latest-badge { font-size: 0.65rem; padding: 0.2rem 0.5rem; background: var(--accent); color: var(--bg); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+    .platform-card.mac .latest-badge { background: var(--accent-alt); }
+
+    .version-info { margin-bottom: 1rem; }
+    .version-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.15em; color: var(--muted); margin-bottom: 0.25rem; }
+    .version-value { font-size: 1.5rem; font-weight: 700; color: var(--accent); }
+    .platform-card.mac .version-value { color: var(--accent-alt); }
+    .version-date { font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem; }
+
+    .asset-list { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
+    .asset-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+      padding: 0.5rem 0.75rem; background: var(--bg); border: 1px solid var(--border);
+      font-size: 0.8rem; transition: border-color 150ms;
     }
-
-    .info-label {
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.15em;
-      color: var(--muted);
-      margin-bottom: 0.5rem;
+    .asset-item:hover { border-color: var(--accent); }
+    .platform-card.mac .asset-item:hover { border-color: var(--accent-alt); }
+    .asset-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .asset-size { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .asset-download {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.35rem 0.75rem; font-family: inherit; font-size: 0.7rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.05em; color: var(--bg); background: var(--accent);
+      border: 1px solid var(--accent); cursor: pointer; transition: all 150ms ease; text-decoration: none;
     }
+    .platform-card.mac .asset-download { background: var(--accent-alt); border-color: var(--accent-alt); color: var(--bg); }
+    .asset-download:hover { opacity: 0.9; transform: translateX(2px); }
+    .asset-download svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2.5; }
 
-    .info-value {
-      font-size: 1.1rem;
-      font-weight: 500;
-      color: var(--fg);
+    .status-loading .asset-download { pointer-events: none; opacity: 0.5; }
+
+    .releases-section { margin-top: 3rem; }
+    .section-title { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.2em; color: var(--muted); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem; }
+    .section-title::before, .section-title::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
+    .releases-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .releases-table th, .releases-table td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid var(--border); }
+    .releases-table th { color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.1em; font-size: 0.65rem; background: var(--card); }
+    .releases-table tr:hover td { background: var(--card); }
+    .releases-table .version-cell { font-weight: 600; color: var(--accent); white-space: nowrap; }
+    .releases-table .date-cell { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .releases-table .platform-badges { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    .platform-badge {
+      display: inline-flex; align-items: center; gap: 0.25rem;
+      padding: 0.2rem 0.5rem; font-size: 0.6rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.05em; border-radius: 2px;
     }
+    .platform-badge.win { background: rgba(0, 255, 65, 0.15); color: var(--accent); border: 1px solid var(--accent); }
+    .platform-badge.mac { background: rgba(255, 107, 0, 0.15); color: var(--accent-alt); border: 1px solid var(--accent-alt); }
+    .platform-badge.dmg { background: rgba(255, 107, 0, 0.1); color: var(--accent-alt); border: 1px solid var(--accent-alt); }
+    .platform-badge.blockmap { background: rgba(128, 128, 128, 0.1); color: var(--muted); border: 1px solid var(--border); }
+    .releases-table .actions-cell { text-align: right; }
+    .release-link { color: var(--accent); text-decoration: none; border-bottom: 1px solid transparent; transition: border-color 150ms; font-size: 0.75rem; }
+    .release-link:hover { border-color: var(--accent); }
 
-    .download-section {
-      margin-top: 2rem;
+    .footer { margin-top: 3rem; text-align: center; font-size: 0.75rem; color: var(--muted); letter-spacing: 0.05em; }
+
+    .corner-marks { position: fixed; inset: 2rem; pointer-events: none; z-index: -1; }
+    .corner-marks::before, .corner-marks::after, .corner-marks span::before, .corner-marks span::after {
+      content: ''; position: absolute; width: 40px; height: 40px; border: 1px solid var(--border);
     }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.75rem;
-      padding: 1rem 2.5rem;
-      font-family: inherit;
-      font-size: 1rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: var(--bg);
-      background: var(--accent);
-      border: 2px solid var(--accent);
-      cursor: pointer;
-      transition: all 150ms ease;
-      position: relative;
-      overflow: hidden;
-    }
-
-    .btn::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      background: var(--accent-dim);
-      transform: translateX(-100%);
-      transition: transform 150ms ease;
-    }
-
-    .btn:hover::before {
-      transform: translateX(0);
-    }
-
-    .btn:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 4px;
-    }
-
-    .btn:active {
-      transform: scale(0.98);
-    }
-
-    .btn span {
-      position: relative;
-      z-index: 1;
-    }
-
-    .btn-icon {
-      width: 1.25em;
-      height: 1.25em;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 2.5;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
-
-    .version-info {
-      margin-top: 1.5rem;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-
-    .version-info a {
-      color: var(--accent);
-      text-decoration: none;
-      border-bottom: 1px solid transparent;
-      transition: border-color 150ms;
-    }
-
-    .version-info a:hover {
-      border-color: var(--accent);
-    }
-
-    .footer {
-      margin-top: 3rem;
-      font-size: 0.75rem;
-      color: var(--muted);
-      letter-spacing: 0.05em;
-    }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.5; }
-    }
-
-    .loading .btn {
-      pointer-events: none;
-      opacity: 0.7;
-    }
-
-    .loading .btn::after {
-      content: '';
-      width: 1em;
-      height: 1em;
-      border: 2px solid currentColor;
-      border-right-color: transparent;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      margin-left: 0.5rem;
-    }
-
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-
-    /* Brutalist decorative elements */
-    .corner-marks {
-      position: fixed;
-      inset: 2rem;
-      pointer-events: none;
-      z-index: -1;
-    }
-
-    .corner-marks::before,
-    .corner-marks::after,
-    .corner-marks span::before,
-    .corner-marks span::after {
-      content: '';
-      position: absolute;
-      width: 40px;
-      height: 40px;
-      border: 1px solid var(--border);
-    }
-
     .corner-marks::before { top: 0; left: 0; border-right: none; border-bottom: none; }
     .corner-marks::after { top: 0; right: 0; border-left: none; border-bottom: none; }
     .corner-marks span::before { bottom: 0; left: 0; border-right: none; border-top: none; }
     .corner-marks span::after { bottom: 0; right: 0; border-left: none; border-top: none; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading .asset-download::after { content: ''; width: 1em; height: 1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; margin-left: 0.35rem; }
   </style>
 </head>
 <body>
   <div class="corner-marks"><span></span></div>
-  
+
   <div class="container">
-    <h1 class="logo">stageOS</h1>
-    <p class="tagline">Runtime environment for live visual performance</p>
-    
+    <header class="header">
+      <h1 class="logo">stageOS</h1>
+      <p class="tagline">Runtime environment for live visual performance</p>
+    </header>
+
     <div class="divider"></div>
 
-    <div class="info-grid">
-      <div class="info-block">
-        <div class="info-label">Status</div>
-        <div class="info-value" id="status">Carregando...</div>
+    <div class="downloads-grid" id="downloadsGrid">
+      <!-- Windows card -->
+      <div class="platform-card win" id="winCard">
+        <div class="platform-header">
+          <svg class="platform-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span class="platform-title">Windows x64</span>
+          <span class="latest-badge" id="winLatestBadge" style="display:none">Latest</span>
+        </div>
+        <div class="version-info">
+          <div class="version-label">Versão</div>
+          <div class="version-value" id="winVersion">—</div>
+          <div class="version-date" id="winDate"></div>
+        </div>
+        <div class="asset-list" id="winAssets"></div>
+        <div id="winStatus" style="font-size:0.8rem;color:var(--muted)"></div>
       </div>
-      <div class="info-block">
-        <div class="info-label">Versão</div>
-        <div class="info-value" id="version">—</div>
-      </div>
-      <div class="info-block">
-        <div class="info-label">Publicado</div>
-        <div class="info-value" id="published">—</div>
-      </div>
-      <div class="info-block">
-        <div class="info-label">Plataforma</div>
-        <div class="info-value">Windows x64</div>
+
+      <!-- macOS card -->
+      <div class="platform-card mac" id="macCard">
+        <div class="platform-header">
+          <svg class="platform-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span class="platform-title">macOS (Intel + Apple Silicon)</span>
+          <span class="latest-badge" id="macLatestBadge" style="display:none">Latest</span>
+        </div>
+        <div class="version-info">
+          <div class="version-label">Versão</div>
+          <div class="version-value" id="macVersion">—</div>
+          <div class="version-date" id="macDate"></div>
+        </div>
+        <div class="asset-list" id="macAssets"></div>
+        <div id="macStatus" style="font-size:0.8rem;color:var(--muted)"></div>
       </div>
     </div>
 
-    <div class="download-section">
-      <button class="btn" id="downloadBtn" disabled>
-        <svg class="btn-icon" viewBox="0 0 24 24">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path>
-        </svg>
-        <span>Baixar Instalador</span>
-      </button>
-      <p class="version-info" id="releaseInfo">
-        <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener">Ver todos os releases no GitHub</a>
-      </p>
+    <div class="releases-section">
+      <h2 class="section-title">Todos os Releases</h2>
+      <table class="releases-table" id="releasesTable">
+        <thead>
+          <tr>
+            <th style="width:25%">Versão</th>
+            <th style="width:20%">Data</th>
+            <th style="width:40%">Plataformas / Assets</th>
+            <th style="width:15%">Ação</th>
+          </tr>
+        </thead>
+        <tbody id="releasesBody"></tbody>
+      </table>
     </div>
 
     <div class="footer">
@@ -299,75 +215,168 @@
 
   <script>
     (async function() {
-      const btn = document.getElementById('downloadBtn');
-      const statusEl = document.getElementById('status');
-      const versionEl = document.getElementById('version');
-      const publishedEl = document.getElementById('published');
-      const releaseInfoEl = document.getElementById('releaseInfo');
+      const winCard = document.getElementById('winCard');
+      const macCard = document.getElementById('macCard');
+      const winAssets = document.getElementById('winAssets');
+      const macAssets = document.getElementById('macAssets');
+      const winStatus = document.getElementById('winStatus');
+      const macStatus = document.getElementById('macStatus');
+      const winVersion = document.getElementById('winVersion');
+      const macVersion = document.getElementById('macVersion');
+      const winDate = document.getElementById('winDate');
+      const macDate = document.getElementById('macDate');
+      const winLatestBadge = document.getElementById('winLatestBadge');
+      const macLatestBadge = document.getElementById('macLatestBadge');
+      const releasesBody = document.getElementById('releasesBody');
+
+      function formatSize(bytes) {
+        if (!bytes) return '—';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let i = 0; let size = bytes;
+        while (size >= 1024 && i < units.length - 1) { size /= 1024; i++; }
+        return `${size.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+      }
+
+      function getAssetType(name) {
+        if (name.endsWith('.blockmap')) return 'blockmap';
+        if (name.endsWith('.exe') || name.endsWith('.msi')) return 'win';
+        if (name.endsWith('.dmg')) return 'dmg';
+        if (name.endsWith('.zip')) return 'mac';
+        return 'other';
+      }
+
+      function createAssetElement(asset, isLatestWin, isLatestMac) {
+        const type = getAssetType(asset.name);
+        const isWin = type === 'win';
+        const isMac = type === 'mac' || type === 'dmg';
+        const isBlockmap = type === 'blockmap';
+        
+        const div = document.createElement('div');
+        div.className = 'asset-item';
+        div.innerHTML = `
+          <span class="asset-name" title="${asset.name}">${asset.name}</span>
+          <span class="asset-size">${formatSize(asset.size)}</span>
+          ${(isWin || isMac) && !isBlockmap ? `
+            <a class="asset-download" href="${asset.browser_download_url}" download>
+              <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
+              Baixar
+            </a>
+          ` : ''}
+        `;
+        return div;
+      }
+
+      function createReleaseRow(release) {
+        const tr = document.createElement('tr');
+        
+        // Platform badges
+        const badges = [];
+        const seenTypes = new Set();
+        for (const asset of release.assets) {
+          const type = getAssetType(asset.name);
+          if (seenTypes.has(type)) continue;
+          seenTypes.add(type);
+          
+          const badge = document.createElement('span');
+          badge.className = `platform-badge ${type}`;
+          const labels = { win: 'Windows', mac: 'macOS ZIP', dmg: 'macOS DMG', blockmap: 'Blockmap', other: 'Outro' };
+          badge.textContent = labels[type] || type;
+          badges.push(badge);
+        }
+
+        const published = release.published_at ? new Date(release.published_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+        
+        tr.innerHTML = `
+          <td class="version-cell">${release.tag_name.replace(/^v/, '')}${release.name ? ` <span style="color:var(--muted);font-weight:400;font-size:0.8em">(${release.name})</span>` : ''}</td>
+          <td class="date-cell">${published}</td>
+          <td class="platform-badges"></td>
+          <td class="actions-cell"><a class="release-link" href="${release.html_url}" target="_blank" rel="noopener">Ver no GitHub →</a></td>
+        `;
+        
+        const badgesCell = tr.querySelector('.platform-badges');
+        badges.forEach(b => badgesCell.appendChild(b));
+        
+        return tr;
+      }
 
       try {
-        // Fetch ALL releases to find the latest with Windows installer
-        const res = await fetch('https://api.github.com/repos/DyFuchs/stageOS/releases?per_page=10', {
+        const res = await fetch('https://api.github.com/repos/DyFuchs/stageOS/releases?per_page=20', {
           headers: { 'Accept': 'application/vnd.github.v3+json' }
         });
-        
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        
         const releases = await res.json();
-        
-        // Find first release (newest first) that has .exe or .msi asset
-        let release = null;
-        let asset = null;
-        
-        for (const r of releases) {
-          if (r.draft || r.prerelease) continue; // skip drafts and prereleases
-          const winAsset = r.assets.find(a => 
-            a.name.endsWith('.exe') || a.name.endsWith('.msi')
-          );
-          if (winAsset) {
-            release = r;
-            asset = winAsset;
-            break;
+
+        // Filter published non-prerelease
+        const publishedReleases = releases.filter(r => !r.draft && !r.prerelease);
+
+        // Find latest per platform
+        let latestWin = null, latestWinAsset = null;
+        let latestMac = null, latestMacAsset = null;
+
+        for (const r of publishedReleases) {
+          // Windows
+          if (!latestWin) {
+            const winAsset = r.assets.find(a => a.name.endsWith('.exe') || a.name.endsWith('.msi'));
+            if (winAsset && !winAsset.name.endsWith('.blockmap')) {
+              latestWin = r; latestWinAsset = winAsset;
+            }
           }
+          // macOS (dmg or zip, not blockmap)
+          if (!latestMac) {
+            const macAsset = r.assets.find(a => 
+              (a.name.endsWith('.dmg') || a.name.endsWith('.zip')) && !a.name.endsWith('.blockmap')
+            );
+            if (macAsset) {
+              latestMac = r; latestMacAsset = macAsset;
+            }
+          }
+          if (latestWin && latestMac) break;
         }
-        
-        if (release && asset) {
-          btn.onclick = () => window.location.href = asset.browser_download_url;
-          btn.disabled = false;
+
+        // Render Windows card
+        if (latestWin && latestWinAsset) {
+          winVersion.textContent = latestWin.tag_name.replace(/^v/, '');
+          winDate.textContent = `Publicado em ${new Date(latestWin.published_at).toLocaleDateString('pt-BR')}`;
+          winLatestBadge.style.display = 'inline-block';
           
-          versionEl.textContent = release.tag_name.replace(/^v/, '');
-          publishedEl.textContent = new Date(release.published_at).toLocaleDateString('pt-BR');
-          statusEl.textContent = 'Disponível';
-          statusEl.style.color = 'var(--accent)';
+          const winAssetsFiltered = latestWin.assets.filter(a => 
+            (a.name.endsWith('.exe') || a.name.endsWith('.msi')) && !a.name.endsWith('.blockmap')
+          );
+          winAssetsFiltered.forEach(a => winAssets.appendChild(createAssetElement(a, true, false)));
           
-          releaseInfoEl.innerHTML = `
-            ${release.name ? `<strong>${release.name}</strong><br>` : ''}
-            <a href="${release.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
-          `;
-        } else if (releases.length > 0) {
-          // Fallback: show latest release even without Windows installer
-          const latest = releases[0];
-          statusEl.textContent = 'Sem instalador Windows';
-          statusEl.style.color = '#ff6b6b';
-          btn.textContent = 'Nenhum asset .exe/.msi';
-          versionEl.textContent = latest.tag_name.replace(/^v/, '');
-          publishedEl.textContent = new Date(latest.published_at).toLocaleDateString('pt-BR');
-          releaseInfoEl.innerHTML = `
-            <a href="${latest.html_url}" target="_blank" rel="noopener">Ver release no GitHub →</a>
-          `;
+          winStatus.textContent = `${winAssetsFiltered.length} instalador(es) Windows disponível(is)`;
         } else {
-          throw new Error('Nenhum release encontrado');
+          winStatus.textContent = 'Nenhum instalador Windows encontrado';
+          winStatus.style.color = '#ff6b6b';
         }
+
+        // Render macOS card
+        if (latestMac && latestMacAsset) {
+          macVersion.textContent = latestMac.tag_name.replace(/^v/, '');
+          macDate.textContent = `Publicado em ${new Date(latestMac.published_at).toLocaleDateString('pt-BR')}`;
+          macLatestBadge.style.display = 'inline-block';
+          
+          const macAssetsFiltered = latestMac.assets.filter(a => 
+            (a.name.endsWith('.dmg') || a.name.endsWith('.zip')) && !a.name.endsWith('.blockmap')
+          );
+          macAssetsFiltered.forEach(a => macAssets.appendChild(createAssetElement(a, false, true)));
+          
+          macStatus.textContent = `${macAssetsFiltered.length} instalador(es) macOS disponível(is)`;
+        } else {
+          macStatus.textContent = 'Nenhum instalador macOS encontrado';
+          macStatus.style.color = '#ff6b6b';
+        }
+
+        // Render all releases table
+        publishedReleases.forEach(r => {
+          releasesBody.appendChild(createReleaseRow(r));
+        });
+
       } catch (err) {
         console.error(err);
-        statusEl.textContent = 'Erro ao carregar';
-        statusEl.style.color = '#ff6b6b';
-        btn.textContent = 'Erro';
-        releaseInfoEl.innerHTML = `
-          <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener">
-            Ver releases manualmente no GitHub →
-          </a>
-        `;
+        winStatus.textContent = macStatus.textContent = 'Erro ao carregar releases';
+        winStatus.style.color = macStatus.style.color = '#ff6b6b';
+        releasesBody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:2rem">Erro ao carregar. <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener" style="color:var(--accent)">Ver no GitHub</a></td></tr>`;
       }
     })();
   </script>
