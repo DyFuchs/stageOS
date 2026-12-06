@@ -1,5 +1,6 @@
 /**
  * STAGE//OS Shotgun Smartboard Integration (API + Spreadsheet Importer)
+ * - Uses /api/shotgun/organizers/:organizerId/events (upcoming + ?past_events=true)
  * - Uses electronAPI.shotgunRequest (main-process HTTPS proxy, zero CORS)
  *   with graceful fetch fallback in browser contexts.
  * - Imports Events, Deals/Lots, Orders/Sales, and Buyers/Guests into
@@ -8,23 +9,42 @@
  */
 import { uid, todayLocalYMD } from "./helpers.js";
 
+const SHOTGUN_BASE_URL = "https://smartboard-api.shotgun.live";
+
+function extractOrganizerIdFromJwt(apiKey) {
+  try {
+    const parts = String(apiKey || "").trim().split(".");
+    if (parts.length < 2) return "";
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const json = typeof atob === "function"
+      ? atob(pad)
+      : Buffer.from(pad, "base64").toString("utf-8");
+    const payload = JSON.parse(json);
+    const id = payload?.organizerId ?? payload?.organizer_id ?? "";
+    return id ? String(id) : "";
+  } catch {
+    return "";
+  }
+}
+
 async function shotgunApiCall(path, { method = "GET", query = {}, apiKey = "" } = {}) {
   const key = String(apiKey || "").trim();
   if (!key) return { ok: false, status: 401, data: null, error: "Chave de API Shotgun não configurada." };
 
   if (typeof window !== "undefined" && window.electronAPI?.shotgunRequest) {
-    return window.electronAPI.shotgunRequest({ path, method, query, apiKey: key });
+    return window.electronAPI.shotgunRequest({ baseUrl: SHOTGUN_BASE_URL, path, method, query, apiKey: key });
   }
 
   try {
-    const url = new URL(path, "https://smartboard-api.shotgun.live");
+    const url = new URL(path, SHOTGUN_BASE_URL);
     for (const [k, v] of Object.entries(query || {})) {
       if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
     }
     if (!url.searchParams.has("key")) url.searchParams.set("key", key);
     const res = await fetch(url.toString(), {
       method,
-      headers: { Accept: "application/json", Authorization: `Bearer ${key}` }
+      headers: { Accept: "application/json" }
     });
     const data = await res.json().catch(() => null);
     return { ok: res.ok, status: res.status, data, error: res.ok ? null : `HTTP ${res.status}` };
@@ -46,20 +66,23 @@ function normalizePhoneDigits(p) {
 function normalizeShotgunEvent(ev) {
   if (!ev || typeof ev !== "object") return null;
   const deals = Array.isArray(ev.deals) ? ev.deals : (Array.isArray(ev.tickets) ? ev.tickets : []);
-  const sold = deals.reduce((a, d) => a + Number(d.sold ?? d.sold_count ?? d.quantity_sold ?? 0), 0) || Number(ev.sold_count ?? ev.tickets_sold ?? 0);
-  const capacity = deals.reduce((a, d) => a + Number(d.quantity ?? d.capacity ?? d.stock ?? 0), 0) || Number(ev.capacity ?? 0);
+  const sold = deals.reduce((a, d) => a + Number(d.sold ?? d.sold_count ?? d.quantity_sold ?? 0), 0)
+    || Number(ev.sold_count ?? ev.tickets_sold ?? 0);
+  const capacity = deals.reduce((a, d) => a + Number(d.quantity ?? d.capacity ?? d.stock ?? 0), 0)
+    || Number(ev.capacity ?? 0);
   return {
     id: String(ev.id ?? ev.event_id ?? ""),
     name: String(ev.name || ev.title || "Evento Shotgun"),
     startTime: String(ev.startTime || ev.start_time || ev.date || "").slice(0, 10),
     endTime: String(ev.endTime || ev.end_time || "").slice(0, 10),
-    venue: String(ev.geolocation?.venue || ev.venue?.name || ev.venue || ev.city || ""),
+    venue: String(ev.geolocation?.venue || ev.geolocation?.city || ev.venue?.name || ev.venue || ev.city || ""),
     sold,
     capacity,
+    leftTicketsCount: Number(ev.leftTicketsCount ?? 0),
     deals: deals.map(d => ({
-      id: String(d.id ?? uid("SG-L")),
-      title: String(d.title || d.name || "Lote Shotgun"),
-      price: Number(d.price ?? d.unit_price ?? 0) / (Number(d.price) > 10000 ? 100 : 1),
+      id: String(d.product_id ?? d.id ?? uid("SG-L")),
+      title: String(d.name || d.title || "Lote Shotgun"),
+      price: Number(d.price ?? d.unit_price ?? 0),
       sold: Number(d.sold ?? d.sold_count ?? d.quantity_sold ?? 0),
       capacity: Number(d.quantity ?? d.capacity ?? d.stock ?? 0)
     }))
@@ -67,76 +90,58 @@ function normalizeShotgunEvent(ev) {
 }
 
 /**
- * Lists events from Shotgun Smartboard API for the given organizerId.
+ * Lists upcoming and past events from Shotgun Smartboard API (/api/shotgun/organizers/:id/events).
  */
 export async function fetchShotgunEvents(apiKey, organizerId) {
-  const orgId = String(organizerId || "").trim();
-  const candidates = orgId
-    ? [
-        { path: `/api/v2/organizers/${encodeURIComponent(orgId)}/events`, query: {} },
-        { path: `/organizers/${encodeURIComponent(orgId)}/events`, query: {} },
-        { path: `/events`, query: { organizer_id: orgId } }
-      ]
-    : [{ path: `/events`, query: {} }];
-
-  let lastErr = "Não foi possível consultar eventos na Shotgun.";
-  for (const c of candidates) {
-    const res = await shotgunApiCall(c.path, { query: c.query, apiKey });
-    if (res.ok && res.data) {
-      const list = extractArray(res.data).map(normalizeShotgunEvent).filter(Boolean);
-      return { ok: true, events: list, endpoint: c.path };
-    }
-    if (res.error) lastErr = `${res.error} (${c.path})`;
+  const orgId = String(organizerId || "").trim() || extractOrganizerIdFromJwt(apiKey);
+  if (!orgId) {
+    return { ok: false, events: [], error: "Informe o Organizer ID da Shotgun." };
   }
-  return { ok: false, events: [], error: lastErr };
+
+  const basePath = `/api/shotgun/organizers/${encodeURIComponent(orgId)}/events`;
+  const [upcomingRes, pastRes] = await Promise.all([
+    shotgunApiCall(basePath, { apiKey }),
+    shotgunApiCall(basePath, { query: { past_events: "true" }, apiKey })
+  ]);
+
+  if (!upcomingRes.ok && !pastRes.ok) {
+    const failed = !upcomingRes.ok ? upcomingRes : pastRes;
+    const statusPart = failed.status ? `HTTP ${failed.status}` : "sem resposta";
+    return {
+      ok: false,
+      events: [],
+      status: failed.status || 0,
+      endpoint: basePath,
+      error: `${failed.error || "Não foi possível consultar eventos na Shotgun."} (${statusPart} em ${SHOTGUN_BASE_URL}${basePath}). Confira a chave e o Organizer ID em Configurações → Shotgun.`
+    };
+  }
+
+  const merged = new Map();
+  for (const raw of [...extractArray(upcomingRes.data), ...extractArray(pastRes.data)]) {
+    const norm = normalizeShotgunEvent(raw);
+    if (norm && norm.id && !merged.has(norm.id)) merged.set(norm.id, norm);
+  }
+
+  const events = Array.from(merged.values()).sort((a, b) => (b.startTime || "").localeCompare(a.startTime || ""));
+  return { ok: true, events, endpoint: basePath };
 }
 
 /**
- * Fetches detailed event info (deals/lots + orders/guests) from Shotgun Smartboard API.
+ * Fetches detailed event info (deals/lots) from Shotgun Smartboard API.
  */
 export async function fetchShotgunEventDetails(apiKey, organizerId, eventId) {
-  const orgId = String(organizerId || "").trim();
   const eid = String(eventId || "").trim();
-  if (!eid) return { ok: false, error: "Informe o ID do evento Shotgun." };
+  const listRes = await fetchShotgunEvents(apiKey, organizerId);
+  if (!listRes.ok) return { ok: false, error: listRes.error || "Falha ao consultar evento Shotgun." };
 
-  const evPaths = orgId
-    ? [`/api/v2/organizers/${encodeURIComponent(orgId)}/events/${encodeURIComponent(eid)}`, `/events/${encodeURIComponent(eid)}`]
-    : [`/events/${encodeURIComponent(eid)}`];
-
-  let eventObj = null;
-  let lastErr = "";
-  for (const p of evPaths) {
-    const res = await shotgunApiCall(p, { apiKey });
-    if (res.ok && res.data) {
-      eventObj = normalizeShotgunEvent(res.data.data || res.data);
-      break;
-    }
-    lastErr = res.error || lastErr;
+  const eventObj = eid
+    ? (listRes.events.find(e => e.id === eid) || null)
+    : (listRes.events[0] || null);
+  if (!eventObj) {
+    return { ok: false, error: eid ? `Evento #${eid} não encontrado para o Organizer ${organizerId}.` : "Nenhum evento encontrado na conta Shotgun." };
   }
 
-  // Try fetching tickets / orders list if available
-  const orderPaths = orgId
-    ? [
-        `/api/v2/organizers/${encodeURIComponent(orgId)}/events/${encodeURIComponent(eid)}/tickets`,
-        `/api/v2/organizers/${encodeURIComponent(orgId)}/events/${encodeURIComponent(eid)}/orders`,
-        `/events/${encodeURIComponent(eid)}/tickets`
-      ]
-    : [`/events/${encodeURIComponent(eid)}/tickets`];
-
-  let orders = [];
-  for (const p of orderPaths) {
-    const res = await shotgunApiCall(p, { apiKey });
-    if (res.ok && res.data) {
-      orders = extractArray(res.data);
-      if (orders.length) break;
-    }
-  }
-
-  if (!eventObj && !orders.length) {
-    return { ok: false, error: lastErr || "Não foi possível carregar detalhes do evento Shotgun." };
-  }
-
-  return { ok: true, event: eventObj, orders };
+  return { ok: true, event: eventObj, orders: [] };
 }
 
 /**
@@ -201,7 +206,6 @@ export async function syncShotgunToProject(project, apiKey, organizerId, eventId
     }
   }
 
-  // If API returned deals with sales but no granular orders, create summary lot income entries
   if (!ledgerEntries.length && lots.length) {
     for (const l of lots) {
       const total = l.sold * l.price;
@@ -225,7 +229,53 @@ export async function syncShotgunToProject(project, apiKey, organizerId, eventId
   }
 
   const summary = applyShotgunImportToProject(project, { lots, ledgerEntries, contacts });
-  return { ok: true, event: details.event, summary };
+  return {
+    ok: true,
+    event: details.event,
+    summary,
+    salesHint: contacts.length === 0
+      ? "A API devolve lotes e capacidade; vendas nominais vêm da lista de ingressos (CSV/XLSX) em Financeiro → Importar Shotgun."
+      : ""
+  };
+}
+
+/**
+ * Lê CSV/TSV/XLSX de verdade. XLSX é descompactado no processo principal
+ * (o navegador não tem zlib) e devolvido como linhas.
+ */
+export async function parseShotgunSpreadsheetFile(fileName = "shotgun.csv", contentOrBuffer = "") {
+  const name = String(fileName || "").toLowerCase();
+  const isXlsx = /\.xlsx?$/.test(name);
+  if (isXlsx && typeof window !== "undefined" && window.electronAPI?.parseSpreadsheet) {
+    try {
+      let dataBase64 = "";
+      if (typeof contentOrBuffer === "string") {
+        dataBase64 = btoa(unescape(encodeURIComponent(contentOrBuffer)));
+      } else {
+        const bytes = new Uint8Array(contentOrBuffer);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        dataBase64 = btoa(binary);
+      }
+      const res = await window.electronAPI.parseSpreadsheet({ name, dataBase64 });
+      if (!res?.ok) {
+        return { ok: false, error: res?.reason || "Não foi possível ler o XLSX.", lots: [], ledgerEntries: [], contacts: [] };
+      }
+      return parseShotgunSpreadsheet(fileName, res.rows || []);
+    } catch (err) {
+      return { ok: false, error: `Erro ao ler XLSX: ${err?.message || err}`, lots: [], ledgerEntries: [], contacts: [] };
+    }
+  }
+  if (isXlsx) {
+    return {
+      ok: false,
+      error: "XLSX só é lido no app Desktop (ou exporte a lista como CSV).",
+      lots: [], ledgerEntries: [], contacts: []
+    };
+  }
+  return parseShotgunSpreadsheet(fileName, contentOrBuffer);
 }
 
 // ==================== SHOTGUN SPREADSHEET PARSER (CSV / TSV / XLSX) ====================
@@ -299,16 +349,12 @@ const SG_ALIASES = {
   date: ["order date", "created at", "date", "data", "purchase date", "scan date", "check in"]
 };
 
-/**
- * Parses a Shotgun exported spreadsheet (CSV/TSV text) into structured
- * lots, ledgerEntries, and CRM contacts.
- */
 export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffer = "") {
-  const text = typeof contentOrBuffer === "string"
-    ? contentOrBuffer
-    : new TextDecoder("utf-8").decode(new Uint8Array(contentOrBuffer));
-
-  const rows = parseCsvRows(text);
+  const rows = Array.isArray(contentOrBuffer)
+    ? contentOrBuffer.map(r => (Array.isArray(r) ? r.map(c => String(c ?? "")) : []))
+    : parseCsvRows(typeof contentOrBuffer === "string"
+        ? contentOrBuffer
+        : new TextDecoder("utf-8").decode(new Uint8Array(contentOrBuffer)));
   if (rows.length < 2) {
     return { ok: false, error: "Planilha Shotgun vazia ou sem linhas de dados.", lots: [], ledgerEntries: [], contacts: [] };
   }
@@ -325,7 +371,7 @@ export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffe
   });
 
   const get = (line, field) => (colMap[field] !== undefined ? String(line[colMap[field]] || "").trim() : "");
-  const lotAgg = new Map(); // dealName -> { title, sold, totalPrice }
+  const lotAgg = new Map();
   const ledgerEntries = [];
   const contacts = [];
   const seenContactKeys = new Set();
@@ -348,7 +394,6 @@ export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffe
     const isoDate = brDate ? `${brDate[3]}-${brDate[2]}-${brDate[1]}` : (rawDate.slice(0, 10) || todayLocalYMD());
     const isCanceled = /refund|cancel|estorn|invalid/i.test(status);
 
-    // Aggregate Lot
     if (!isCanceled) {
       const cur = lotAgg.get(deal) || { title: deal, sold: 0, revenue: 0 };
       cur.sold += 1;
@@ -356,7 +401,6 @@ export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffe
       lotAgg.set(deal, cur);
     }
 
-    // Financial Ledger entry
     if (price !== 0 || netRaw !== 0) {
       ledgerEntries.push({
         id: `SG-${orderId}-${i}`,
@@ -376,7 +420,6 @@ export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffe
       });
     }
 
-    // CRM Contact (deduped inside import)
     if (fullName || email || phone) {
       const cKey = (email || normalizePhoneDigits(phone) || fullName).toLowerCase();
       if (!seenContactKeys.has(cKey)) {
@@ -412,9 +455,6 @@ export function parseShotgunSpreadsheet(fileName = "shotgun.csv", contentOrBuffe
   };
 }
 
-/**
- * Merges parsed Shotgun lots, sales, and contacts into a STAGE//OS project without duplicating.
- */
 export function applyShotgunImportToProject(project, { lots = [], ledgerEntries = [], contacts = [] } = {}) {
   if (!project.finance) project.finance = { deductPromoters: false, ledger: [], lots: [], promoters: [], workbooks: [] };
   if (!Array.isArray(project.finance.lots)) project.finance.lots = [];
@@ -423,7 +463,6 @@ export function applyShotgunImportToProject(project, { lots = [], ledgerEntries 
 
   let lotsAdded = 0, lotsUpdated = 0, salesAdded = 0, crmAdded = 0, crmUpdated = 0;
 
-  // 1. Lots
   for (const l of lots) {
     const existing = project.finance.lots.find(x => x.id === l.id || String(x.title || "").toLowerCase() === String(l.title || "").toLowerCase());
     if (existing) {
@@ -437,7 +476,6 @@ export function applyShotgunImportToProject(project, { lots = [], ledgerEntries 
     }
   }
 
-  // 2. Sales -> dedicated "Shotgun Vendas" sheet + ledger
   const wb = (project.finance.workbooks || []).find(w => w.id === project.finance.activeWorkbookId) || project.finance.workbooks?.[0];
   let sgSheet = wb?.sheets?.find(s => String(s.name || "").toLowerCase() === "shotgun vendas");
   if (wb && !sgSheet && ledgerEntries.length) {
@@ -455,7 +493,6 @@ export function applyShotgunImportToProject(project, { lots = [], ledgerEntries 
     salesAdded++;
   }
 
-  // 3. CRM Contacts (deduplicate by email or phone digits)
   for (const c of contacts) {
     const cEmail = String(c.email || "").trim().toLowerCase();
     const cPhone = normalizePhoneDigits(c.phone);

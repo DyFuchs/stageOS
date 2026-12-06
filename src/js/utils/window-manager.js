@@ -352,6 +352,72 @@ export function focusFloatingWindow(id) {
   }
 }
 
+export function duplicateFloatingWindow(id, { offset = 26 } = {}) {
+  const win = openWins.get(id);
+  if (!win) return null;
+  const spec = win.spec || {};
+  let n = 2;
+  let newId = `${id}-copia`;
+  while (openWins.has(newId)) newId = `${id}-copia-${n++}`;
+  const handle = openFloatingWindow({
+    ...spec,
+    id: newId,
+    itemId: spec.itemId || win.itemId,
+    title: `${win.title} (Cópia)`,
+    width: win.width,
+    height: win.height
+  });
+  const copy = openWins.get(newId);
+  if (copy) {
+    copy.x = Math.max(8, Math.min(window.innerWidth - 120, win.x + offset));
+    copy.y = Math.max(8, Math.min(window.innerHeight - 60, win.y + offset));
+    applyWindowGeometry(copy);
+    focusFloatingWindow(newId);
+  }
+  notifySubscribers();
+  return handle;
+}
+
+export function addWindowToGroup(winId, groupId) {
+  const groups = ensureGroupsStore();
+  const g = groups.find(x => x.id === groupId);
+  const win = openWins.get(winId);
+  if (!g || !win) return false;
+  for (const other of groups) {
+    if (other.windowIds) other.windowIds = other.windowIds.filter(x => x !== winId);
+  }
+  if (!Array.isArray(g.windowIds)) g.windowIds = [];
+  if (!g.windowIds.includes(winId)) g.windowIds.push(winId);
+  if (!g.meta || typeof g.meta !== "object") g.meta = {};
+  g.meta[winId] = { id: winId, kind: win.kind, itemId: win.itemId || winId, title: win.title, icon: win.icon };
+  for (const w of openWins.values()) updateWindowHeaderControls(w);
+  persistGroups();
+  notifySubscribers();
+  return true;
+}
+
+export function duplicateWindowGroupWithWindows(groupId) {
+  const groups = ensureGroupsStore();
+  const src = groups.find(x => x.id === groupId);
+  if (!src) return null;
+  const newIds = [];
+  for (const wid of src.windowIds || []) {
+    const win = openWins.get(wid);
+    if (win) {
+      const copy = duplicateFloatingWindow(wid);
+      if (copy?.id) newIds.push(copy.id);
+    } else {
+      const meta = src.meta?.[wid];
+      const opener = meta?.kind ? windowOpeners.get(meta.kind) : null;
+      if (opener) {
+        try { opener(meta.itemId || wid, meta); newIds.push(meta.itemId || wid); } catch (_) {}
+      }
+    }
+  }
+  const group = createWindowGroup(`${src.name} (Cópia)`, newIds);
+  return group;
+}
+
 export function minimizeFloatingWindow(id) {
   const win = openWins.get(id);
   if (!win) return;
@@ -736,6 +802,18 @@ export function openFloatingWindow({
     existing.subtitle = subtitle ?? existing.subtitle;
     existing.icon = icon || existing.icon;
     existing.onClose = onClose || existing.onClose;
+    existing.spec = {
+      ...(existing.spec || {}),
+      kind,
+      itemId: itemId || existing.itemId,
+      title: existing.title,
+      subtitle: existing.subtitle,
+      icon: existing.icon,
+      accent,
+      renderBody: typeof renderBody === "function" ? renderBody : existing.spec?.renderBody,
+      getSharedFields: getSharedFields || existing.spec?.getSharedFields,
+      onClose: onClose || existing.spec?.onClose
+    };
 
     const titleEl = existing.el.querySelector(".ufw-title-text");
     const subEl = existing.el.querySelector(".ufw-subtitle");
@@ -822,7 +900,22 @@ export function openFloatingWindow({
     getSharedFields,
     el,
     bodyEl,
-    onClose
+    onClose,
+    spec: {
+      kind,
+      itemId: itemId || winId,
+      title,
+      subtitle,
+      icon,
+      accent,
+      width: geom.w,
+      height: geom.h,
+      minWidth,
+      minHeight,
+      renderBody,
+      getSharedFields,
+      onClose
+    }
   };
 
   openWins.set(winId, win);

@@ -145,6 +145,17 @@ export function collectMentionEntities(query = "", { trigger = "@", limit = 30 }
     return out.slice(0, limit);
   }
 
+  // 0. @all — notifica toda a equipe (sempre disponível)
+  push({
+    type: "member",
+    id: "__all",
+    kind: "Membro",
+    icon: svgIcon("users", 13),
+    label: "all",
+    sub: "Toda a equipe • notificação geral",
+    insert: "@all"
+  });
+
   // 1. AI Bots / Profiles
   const aiProfiles = store.state.settings?.aiProfiles || [];
   aiProfiles.forEach(prof => {
@@ -414,6 +425,11 @@ function resolveAtKind(name) {
   const proj = store.getActiveProject();
   const low = String(name || "").toLowerCase();
 
+  // @all nunca vira membro fictício
+  if (low === "all" || low === "todos" || low === "equipe") {
+    return { type: "member", id: "__all", kind: "Membro", insert: "@all" };
+  }
+
   // Check AI profiles / bots
   const aiProf = (store.state.settings?.aiProfiles || []).find(p => (p.name || "").toLowerCase() === low);
   if (aiProf) return { type: "bot", id: aiProf.id || aiProf.name, kind: "Agente IA", insert: `@${aiProf.name}` };
@@ -607,6 +623,14 @@ export function showMentionPopover(element) {
 
   switch (type) {
     case "member":
+      if (id === "__all" || label.toLowerCase() === "all") {
+        bodyText = "Toda a equipe — notifica todos os membros conectados";
+        actionHandler = () => {
+          collab.sendCallHere({ module: "team", targetId: null, label: "@all", to: ["all"] });
+          navigateSafely("team");
+        };
+        break;
+      }
       bodyText = "Membro da equipe — abrir aba Equipe";
       actionHandler = () => navigateSafely("team");
       break;

@@ -18,7 +18,12 @@ import { renderFiles, openNewFileModal } from "./modules/files.js";
 import { renderRichTemplates, openRichTemplateEditor } from "./modules/rich-templates.js";
 import { renderSettings, setSettingsActiveTab } from "./modules/settings.js";
 import { createAutoUpdateManager } from "./modules/auto-update.js";
-import { initNotifications, notifyTask, notifyInfo } from "./modules/notifications.js";
+import { initNotifications, notifyTask, notifyInfo, notifyCall } from "./modules/notifications.js";
+import { parseJoinLink, buildJoinLink, saveRoomFromLink, getSavedRooms, normalizeWsUrl } from "./rooms.js";
+import { openAccountModal, ensureAccount, hasAccount, identityLabel } from "./accounts.js";
+import { fetchSession, openBrowserLogin } from "./auth-client.js";
+import { initContextMenu } from "./context-menu.js";
+import { initMobileShell } from "./mobile-shell.js";
 
 let appInfo = {
   version: "1.2.7",
@@ -600,13 +605,16 @@ export function navigateTo(moduleId, targetId = null, options = {}) {
 
   if (targetId) {
     setTimeout(() => {
-      const el = document.querySelector(`[data-collab-id="${CSS.escape(targetId)}"]`);
+      const el = document.querySelector(`[data-collab-id="${CSS.escape(targetId)}"]`) ||
+        document.querySelector(`[data-task-id="${CSS.escape(String(targetId).replace(/^task-/, ""))}"]`);
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
         el.classList.add("collab-ping");
         setTimeout(() => el.classList.remove("collab-ping"), 1500);
+      } else {
+        ui.toast("O item chamado não está visível nesta tela.");
       }
-    }, 80);
+    }, 120);
   }
 }
 
@@ -786,16 +794,43 @@ collab.init({
         : `<span class="dot" style="background:var(--muted);box-shadow:none;"></span> Offline (local)`;
     }
   },
-  onRemoteState: (remoteProjects, activePid) => {
-    store.state.projects = remoteProjects;
-    if (activePid) store.state.activeProjectId = activePid;
-    else if (remoteProjects.length && !store.state.activeProjectId) store.state.activeProjectId = remoteProjects[0].id;
+  onRemoteState: (remoteProjects, activePid, meta = {}) => {
+    if (!Array.isArray(remoteProjects)) return;
+    const selfId = store.session.userId || store.session.sessionId;
+    if (collab.isHost) {
+      // O Host é autoritativo para identidade/cargos, mas aceita edições de dados dos convidados.
+      if (meta.fromHost === true && meta.fromUserId === selfId) return;
+      store.state.projects = mergeProjectsFromPeer(store.state.projects, remoteProjects, selfId);
+      store.save(false, false);
+      const ae = typeof document !== "undefined" ? document.activeElement : null;
+      const editing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable);
+      if (store.state.activeModule === "team" || !editing) renderShell();
+      return;
+    }
+    // Convidado só aceita snapshots do Host (evita um convidado sobrescrever outro).
+    if (meta.fromHost === false) return;
+    applyRoomState({ projects: remoteProjects, activeProjectId: activePid });
     store.save(false, false);
   },
   onNavigateToPeer: navigateToPeer,
   onRemoteTaskEdit: (patch) => applyRemoteCoedit(patch),
   onAiEvent: (msg) => handleIncomingAiEvent(msg),
-  onTeamEvent: (msg) => handleIncomingTeamEvent(msg)
+  onTeamEvent: (msg) => handleIncomingTeamEvent(msg),
+  onCallHere: (msg) => {
+    const label = msg.label || MODULE_CATALOG.find(m => m.id === msg.module)?.label || msg.module;
+    const fromName = msg.from?.name || "Alguém da equipe";
+    notifyCall(`${fromName} chamou você`, `Ir para: ${label}`, {
+      module: msg.module || "overview",
+      targetId: msg.targetId || null
+    });
+    ui.toast(`${fromName} chamou você para ${label}.`);
+  },
+  onMentionAll: (msg) => {
+    notifyInfo(`@all • ${msg.from?.name || "Equipe"}`, String(msg.text || "Mencionou toda a equipe.").slice(0, 140));
+  },
+  onProfileUpdate: () => {
+    if (store.state.activeModule === "team") renderShell();
+  }
 });
 
 function openOnboardingModal() {
@@ -866,6 +901,11 @@ function openOnboardingModal() {
       store.state.user.color = color;
       store.session.name = name;
       store.session.color = color;
+      if (!hasAccount()) {
+        store.createAccount({ name, color, email: "" });
+      } else {
+        store.updateAccountProfile({ name, color });
+      }
       store.state.activeProfileId = body.querySelector("#obProf").value;
       store.state.onboardingDone = true;
       store.save(false);
@@ -1549,40 +1589,224 @@ async function bootstrap() {
   autoUpdater.setupAutoCheckOnStart();
   store.initMetrics();
 
+  initMobileShell(ui);
+  initContextMenu(ui);
+
   setBootProgress(90, "Renderizando workspace...");
   renderShell();
   finishBootSplash();
 
-  // Browser Mobile / External Tunnel auto-connect via ?token=...&room=...
+  // Acesso pelo navegador (túnel/mobile): sessão por cookie + mesmo WS da sala.
   if (!window.electronAPI && typeof window !== "undefined") {
     try {
       const params = new URLSearchParams(window.location.search || "");
-      const extToken = (params.get("token") || "").trim();
-      const extRoom = (params.get("room") || "external-access").trim();
-      if (extToken) {
+      const extRoom = (params.get("room") || "sala-producao").trim();
+      const session = await fetchSession();
+      const boot = window.__STAGEOS_BOOT__ || null;
+      // /join entrega a senha no fragmento (não vai ao servidor); some da barra depois de usar.
+      const hashPwd = new URLSearchParams(String(window.location.hash || "").replace(/^#/, "")).get("pwd") || "";
+      if (session?.authenticated) {
         const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
         const wsUrl = `${wsProto}//${window.location.host}/ws`;
-        const res = await collab.connectToRoom({ url: wsUrl, room: extRoom, token: extToken, isHost: false });
+        const res = await collab.connectToRoom({
+          url: wsUrl,
+          room: boot?.room || session.room || extRoom,
+          password: boot?.password || hashPwd || "",
+          token: boot?.wsToken || "",
+          isHost: false
+        });
+        if (hashPwd) {
+          try { history.replaceState(null, "", window.location.pathname + window.location.search); } catch (_) {}
+        }
         if (res?.ok) {
-          const incomingProjects = res.state?.projects || [];
-          if (incomingProjects.length) {
-            store.state.projects = incomingProjects;
-            store.state.activeProjectId = res.state?.activeProjectId || incomingProjects[0]?.id || null;
-            store.save(false, false);
-          }
+          applyRoomState(res.state);
+          store.save(false, false);
           ui.toast(`Conectado ao STAGE//OS (${res.room || extRoom})!`);
         } else {
           ui.toast(res?.reason || "Falha ao conectar ao túnel externo.");
         }
+      } else if (!session?.offline) {
+        openBrowserLogin(ui);
       }
     } catch (err) {
       console.warn("[external-browser-connect]", err?.message || err);
     }
   }
 
-  if (!store.state.onboardingDone && !store.session.isCleanWindow && !new URLSearchParams(window.location.search || "").get("token")) {
-    setTimeout(() => openOnboardingModal(), 500);
+  // Primeiro uso / janela limpa: identidade persistente antes de começar.
+  // No navegador externo a sessão já identificou o usuário: nada de pedir conta.
+  const externalBrowser = Boolean(window.__STAGEOS_BOOT__);
+  if (!store.state.onboardingDone && !externalBrowser) {
+    if (!hasAccount() && !window.electronAPI) {
+      setTimeout(() => openAccountModal(ui, { reason: "Crie sua conta para não perder seu trabalho neste navegador." }), 600);
+    } else {
+      setTimeout(() => openOnboardingModal(), 500);
+    }
+  } else if (store.session.isCleanWindow && !hasAccount()) {
+    setTimeout(() => openAccountModal(ui, { reason: "Você abriu uma janela limpa. Entre na sua conta para retomar seus dados." }), 400);
   }
 }
+
+// ==================== v1.6 ROOM STATE ====================
+function mergeProjectsFromPeer(localProjects, incoming, selfId) {
+  const locals = Array.isArray(localProjects) ? localProjects : [];
+  const merged = (incoming || []).map(inProj => {
+    const local = locals.find(p => p.id === inProj.id);
+    if (!local) return inProj;
+    const result = { ...local, ...inProj };
+    const localTeam = local.team || { members: [], roles: {}, activities: [], board: local.team?.board };
+    const inTeam = inProj.team || {};
+    const members = (localTeam.members || []).map(m => ({ ...m }));
+    (inTeam.members || []).forEach(m => {
+      const match = members.find(x =>
+        (m.userId && x.userId === m.userId) ||
+        (!m.userId && (x.id === m.id || x.name === m.name))
+      );
+      if (!match) {
+        members.push({ ...m, role: m.role === "admin" ? "member" : (m.role || "member"), isLocalOwner: false });
+        return;
+      }
+      const keep = {
+        role: match.role,
+        isLocalOwner: match.isLocalOwner,
+        permOverrides: match.permOverrides,
+        userId: match.userId || m.userId
+      };
+      Object.assign(match, m, keep);
+    });
+    const me = members.find(x => (x.userId && x.userId === selfId) || x.isLocalOwner);
+    if (me) {
+      me.userId = selfId;
+      me.isLocalOwner = true;
+      me.role = "admin";
+    }
+    result.team = { ...localTeam, ...inTeam, members, roles: localTeam.roles || inTeam.roles };
+    result.hostId = local.hostId || selfId;
+    result.rev = Math.max(Number(local.rev) || 0, Number(inProj.rev) || 0) + 1;
+    return result;
+  });
+  const missing = locals.filter(p => !(incoming || []).some(i => i.id === p.id));
+  return merged.concat(missing);
+}
+
+function applyRoomState(state) {
+  const projects = state?.projects;
+  if (!Array.isArray(projects) || !projects.length) return;
+  store.state.projects = projects;
+  store.state.activeProjectId = state?.activeProjectId || projects[0]?.id || null;
+  if (!MODULE_CATALOG.some(m => m.id === store.state.activeModule)) store.state.activeModule = "overview";
+}
+
+function connectWithLink(link, { password = "", name = "" } = {}) {
+  const parsed = parseJoinLink(link);
+  if (!parsed.ok) return parsed;
+  return parsed;
+}
+
+ui.openJoinRoomModal = function openJoinRoomModalV16() {
+  const sess = store.session;
+  const rooms = getSavedRooms();
+  ui.openModal("Entrar em Sala", `
+    <div class="info-banner">
+      <strong>Um único campo:</strong> cole o link que o Host copiou (endereço + token + sala). A senha é opcional.
+    </div>
+    <div class="field">
+      <label>Link de acesso</label>
+      <input type="text" id="jrLink" class="mono" placeholder="stageos://join?ws=ws://192.168.0.10:8787&room=sala&token=..." autocomplete="off">
+      <div style="font-size:11px;color:var(--muted);margin-top:4px;">Aceita link stageos://, link https do túnel, ws://…;room=…;token=… ou JSON.</div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>Senha (se o Host definiu)</label><input type="password" id="jrPass" value="" placeholder="Opcional"></div>
+      <div class="field"><label>Seu nome na sala</label><input type="text" id="jrName" value="${esc(sess.name)}"></div>
+    </div>
+    ${rooms.length ? `
+      <div class="section-micro"><span>SALAS SALVAS — 1 CLIQUE</span></div>
+      <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:10px;">
+        ${rooms.slice(0, 6).map(r => `
+          <button type="button" class="btn btn-sm" data-room="${esc(r.id)}" style="justify-content:space-between;display:flex;gap:8px;">
+            <span style="display:inline-flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${svgIcon("radio", 12)} ${esc(r.name || r.room)}</span>
+            <span class="mono" style="font-size:10.5px;color:var(--muted);">${esc(r.ws.replace(/^wss?:\/\//, ""))}</span>
+          </button>
+        `).join("")}
+      </div>
+    ` : ""}
+    <div id="jrErr" style="color:var(--danger);font-size:12.5px;display:none;"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-ghost btn-sm" id="jrAccount">${svgIcon("user", 12)} ${hasAccount() ? esc(identityLabel()) : "Criar conta / Entrar"}</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-ghost" id="jrCancel">Cancelar</button>
+        <button class="btn btn-neon" id="jrConnect">${svgIcon("zap", 13)} Conectar & Sincronizar</button>
+      </div>
+    </div>
+  `, (body) => {
+    const linkInput = body.querySelector("#jrLink");
+    const errBox = body.querySelector("#jrErr");
+    const connectBtn = body.querySelector("#jrConnect");
+    body.querySelector("#jrCancel").onclick = () => ui.closeModal();
+    body.querySelector("#jrAccount").onclick = () => openAccountModal(ui, { allowSkip: true });
+
+    body.querySelectorAll("[data-room]").forEach(btn => {
+      btn.onclick = () => {
+        const r = rooms.find(x => x.id === btn.dataset.room);
+        if (!r) return;
+        linkInput.value = buildJoinLink({ ws: r.ws, room: r.room, token: r.token, password: r.password, hostId: r.hostId });
+        body.querySelector("#jrPass").value = "";
+        linkInput.focus();
+      };
+    });
+
+    const showError = (msg) => {
+      errBox.textContent = `✕ ${msg}`;
+      errBox.style.display = "block";
+    };
+
+    connectBtn.onclick = async () => {
+      const parsed = parseJoinLink(linkInput.value);
+      if (!parsed.ok) return showError(parsed.reason);
+      const typedPass = body.querySelector("#jrPass").value;
+      const password = typedPass || parsed.password || "";
+      const name = body.querySelector("#jrName").value.trim() || sess.name;
+      errBox.style.display = "none";
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Conectando...";
+
+      sess.name = name;
+      store.state.user.name = name;
+      if (hasAccount()) store.updateAccountProfile({ name });
+      store.state.settings.collabUrl = parsed.ws;
+      store.state.settings.collabRoom = parsed.room;
+
+      const res = await collab.connectToRoom({
+        url: parsed.ws,
+        room: parsed.room,
+        password,
+        token: parsed.token,
+        isHost: false
+      });
+      connectBtn.disabled = false;
+      connectBtn.textContent = "Conectar & Sincronizar";
+
+      if (!res.ok) return showError(res.reason);
+
+      if (res.state?.projects) {
+        applyRoomState(res.state);
+      }
+      saveRoomFromLink(parsed, { name: parsed.name || parsed.room });
+      store.save(false, false);
+      ui.closeModal();
+      ui.playRoomEntryAnimation({
+        room: res.room,
+        userName: name,
+        projectCount: res.state?.projects?.length || store.state.projects.length,
+        isHost: false
+      });
+      if (!hasAccount()) {
+        setTimeout(() => openAccountModal(ui, { reason: "Sua conta guarda este trabalho para você voltar depois." }), 900);
+      }
+    };
+
+    linkInput.focus();
+  });
+};
 
 bootstrap();

@@ -13,7 +13,7 @@ import { esc, fmtBRL, nextSeqId, uid, todayLocalYMD } from "../utils/helpers.js"
 import { svgIcon, hasIcon } from "../utils/icons.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
-import { fetchShotgunEvents, syncShotgunToProject, parseShotgunSpreadsheet, applyShotgunImportToProject } from "../utils/shotgun.js";
+import { fetchShotgunEvents, syncShotgunToProject, parseShotgunSpreadsheetFile, applyShotgunImportToProject } from "../utils/shotgun.js";
 
 const DEFAULT_CATEGORIES = [
   "Bilheteria",
@@ -1564,7 +1564,8 @@ function openFinShotgunModal(proj, ui) {
     body.querySelector("#fsgFile")?.addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
-      const res = parseShotgunSpreadsheet(f.name, await f.text());
+      const payload = /\.xlsx?$/i.test(f.name) ? await f.arrayBuffer() : await f.text();
+      const res = await parseShotgunSpreadsheetFile(f.name, payload);
       if (!res.ok) { err = res.error; parsed = null; }
       else { err = ""; parsed = res; }
       renderModal(body);

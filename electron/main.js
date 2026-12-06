@@ -5,13 +5,18 @@ const os = require("os");
 const http = require("http");
 const https = require("https");
 const crypto = require("crypto");
+const { spawn } = require("child_process");
 const { WebSocketServer } = require("ws");
 const { autoUpdater } = require("electron-updater");
+const { handleWebRequest, getAccessStore } = require("./web-layer");
+const { parseXlsxBuffer } = require("./access");
 
 let windows = new Set();
 let embeddedWss = null;
 let embeddedHttpServer = null;
 let embeddedPort = 8787;
+let embeddedLan = false;
+let embeddedBindHost = "127.0.0.1";
 let hostConfig = { room: "", password: "", hostToken: "", participantToken: "" };
 const rooms = new Map();
 let serverOpChain = Promise.resolve();
@@ -125,7 +130,7 @@ function broadcastRoom(roomId, data, sender) {
   }
 }
 
-function listenHttpOnPort(server, port) {
+function listenHttpOnPort(server, port, host = "127.0.0.1") {
   return new Promise((resolve, reject) => {
     const onError = (err) => {
       server.removeListener("listening", onListening);
@@ -138,29 +143,13 @@ function listenHttpOnPort(server, port) {
     server.once("error", onError);
     server.once("listening", onListening);
     try {
-      server.listen({ port, host: "::", ipv6Only: false });
+      // Loopback por padrão; LAN só quando o acesso externo é ligado de propósito.
+      server.listen({ port, host });
     } catch (err) {
       server.removeListener("error", onError);
       server.removeListener("listening", onListening);
       reject(err);
     }
-  }).catch((err) => {
-    if (err && (err.code === "EAFNOSUPPORT" || err.code === "EADDRNOTAVAIL" || err.code === "EINVAL")) {
-      return new Promise((resolve, reject) => {
-        const onError = (e2) => {
-          server.removeListener("listening", onListening);
-          reject(e2);
-        };
-        const onListening = () => {
-          server.removeListener("error", onError);
-          resolve();
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen({ port, host: "0.0.0.0" });
-      });
-    }
-    throw err;
   });
 }
 
@@ -170,7 +159,7 @@ function startEmbeddedServer(opts = {}) {
   return serverOpChain;
 }
 
-async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", password = "", initialState = null } = {}) {
+async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", password = "", initialState = null, lan = false } = {}) {
   await _stopEmbeddedServerImpl();
 
   const cleanRoom = String(room || "sala-producao").trim() || "sala-producao";
@@ -197,17 +186,32 @@ async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", p
   let boundPort = basePort;
   let lastErr = null;
 
+  let webCtx = null;
+  const srcDirWeb = path.resolve(__dirname, "..", "src");
   for (let offset = 0; offset <= 10; offset++) {
     const candidatePort = basePort + offset;
+    const ctx = {
+      room: cleanRoom,
+      port: candidatePort,
+      hostToken: "",
+      participantToken: "",
+      baseDir: app.getPath("userData"),
+      srcDir: srcDirWeb
+    };
     const srv = http.createServer((req, res) => {
-      res.setHeader("Content-Type", "application/json");
-      res.writeHead(200);
-      res.end(JSON.stringify({ ok: true, service: "STAGE//OS Collab", room: cleanRoom, port: candidatePort }));
+      handleWebRequest(req, res, ctx).catch((err) => {
+        console.warn("[web-layer]", err?.message || err);
+        try {
+          if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Internal Error");
+        } catch (_) {}
+      });
     });
     try {
-      await listenHttpOnPort(srv, candidatePort);
+      await listenHttpOnPort(srv, candidatePort, lan ? "0.0.0.0" : "127.0.0.1");
       httpServer = srv;
       boundPort = candidatePort;
+      webCtx = ctx;
       break;
     } catch (err) {
       lastErr = err;
@@ -228,10 +232,25 @@ async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", p
   try {
     const hostToken = generateToken(cleanRoom, true);
     const participantToken = generateToken(cleanRoom, false);
+    if (webCtx) {
+      webCtx.hostToken = hostToken;
+      webCtx.participantToken = participantToken;
+    }
 
-    const wss = new WebSocketServer({ server: httpServer });
+    const wss = new WebSocketServer({ server: httpServer, path: undefined });
     httpServer.on("error", (err) => console.warn("[Collab HTTP]", err?.message || err));
     wss.on("error", (err) => console.warn("[Collab WSS]", err?.message || err));
+
+    // Cloudflare derruba WS ocioso: ping a cada 30s mantém o túnel vivo.
+    const heartbeat = setInterval(() => {
+      for (const client of wss.clients) {
+        if (client.isAlive === false) { try { client.terminate(); } catch {} continue; }
+        client.isAlive = false;
+        try { client.ping(); } catch {}
+      }
+    }, 30000);
+    if (heartbeat.unref) heartbeat.unref();
+    wss.on("close", () => clearInterval(heartbeat));
 
     hostConfig = { room: cleanRoom, password: String(password || ""), hostToken, participantToken };
     rooms.set(cleanRoom, {
@@ -241,6 +260,8 @@ async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", p
     });
 
     wss.on("connection", (ws) => {
+      ws.isAlive = true;
+      ws.on("pong", () => { ws.isAlive = true; });
       ws._room = null;
       ws._peerId = null;
       ws._authenticated = false;
@@ -353,12 +374,15 @@ async function _startEmbeddedServerImpl({ port = 8787, room = "sala-producao", p
     embeddedHttpServer = httpServer;
     embeddedWss = wss;
     embeddedPort = boundPort;
+    embeddedLan = Boolean(lan);
+    embeddedBindHost = lan ? "0.0.0.0" : "127.0.0.1";
     return {
       ok: true,
       port: boundPort,
       room: hostConfig.room,
       hasPassword: !!hostConfig.password,
       ips: getLocalIPs(),
+      lan: embeddedLan,
       hostToken,
       participantToken
     };
@@ -380,6 +404,8 @@ async function _stopEmbeddedServerImpl() {
   const httpSrv = embeddedHttpServer;
   embeddedWss = null;
   embeddedHttpServer = null;
+  embeddedLan = false;
+  embeddedBindHost = "127.0.0.1";
   rooms.clear();
   hostConfig = { room: "", password: "", hostToken: "", participantToken: "" };
 
@@ -406,6 +432,9 @@ async function _stopEmbeddedServerImpl() {
     });
   }
 
+  if (extInfo.running) {
+    try { await stopExternalAccessServer(); } catch (_) {}
+  }
   return { ok: true };
 }
 
@@ -519,7 +548,12 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  if (extInfo.running) {
+    // Acesso externo ativo: mantém o servidor de pé mesmo sem janelas.
+    return;
+  }
   stopEmbeddedServer().catch(() => {});
+  stopExternalAccessServer().catch(() => {});
   if (agentServer) { try { agentServer.close(); } catch {} agentServer = null; }
   if (process.platform !== "darwin") app.quit();
 });
@@ -535,7 +569,9 @@ ipcMain.handle("app:getInfo", () => ({
   hostToken: hostConfig.hostToken || "",
   participantToken: hostConfig.participantToken || "",
   agentApiUrl: `http://127.0.0.1:${AGENT_PORT}`,
-  localIPs: getLocalIPs()
+  localIPs: getLocalIPs(),
+  externalRunning: Boolean(extInfo.running),
+  accessUsersCount: (() => { try { return getAccessStore(app.getPath("userData")).countUsers(); } catch (_) { return 0; } })()
 }));
 
 ipcMain.handle("collab:startHost", (_e, opts) => startEmbeddedServer(opts || {}));
@@ -751,8 +787,11 @@ ipcMain.handle("app:exportPdf", async (event, { htmlContent = "", suggestedName 
   }
 });
 
-// ==================== SHOTGUN SMARTBOARD HTTPS PROXY (NO CORS) ====================
-const SHOTGUN_BASE_URL = "https://smartboard-api.shotgun.live";
+// ==================== SHOTGUN API HTTPS PROXY (NO CORS) ====================
+const ALLOWED_SHOTGUN_ORIGINS = new Set([
+  "https://api.shotgun.live",
+  "https://smartboard-api.shotgun.live"
+]);
 
 function httpsJsonRequest(fullUrl, { method = "GET", headers = {}, body = null } = {}) {
   return new Promise((resolve) => {
@@ -777,11 +816,14 @@ function httpsJsonRequest(fullUrl, { method = "GET", headers = {}, body = null }
           let data = null;
           try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
           const ok = res.statusCode >= 200 && res.statusCode < 300;
+          const errMsg = ok
+            ? null
+            : (data?.error?.message || data?.message || (res.statusCode === 401 ? "Credenciais Shotgun inválidas ou expiradas." : `HTTP ${res.statusCode}`));
           resolve({
             ok,
             status: res.statusCode || 0,
             data,
-            error: ok ? null : (typeof data === "object" && data?.message ? data.message : `HTTP ${res.statusCode}`)
+            error: errMsg
           });
         });
       });
@@ -795,13 +837,21 @@ function httpsJsonRequest(fullUrl, { method = "GET", headers = {}, body = null }
   });
 }
 
-ipcMain.handle("shotgun:request", async (_event, { path: reqPath = "", method = "GET", query = {}, apiKey = "" } = {}) => {
+ipcMain.handle("shotgun:request", async (_event, { baseUrl = "https://smartboard-api.shotgun.live", path: reqPath = "", method = "GET", query = {}, apiKey = "", body = null } = {}) => {
+  let cleanBase = String(baseUrl || "https://smartboard-api.shotgun.live").trim().replace(/\/+$/, "");
   const cleanPath = String(reqPath || "").trim();
   if (!cleanPath.startsWith("/")) {
     return { ok: false, status: 400, data: null, error: "Caminho da API Shotgun deve iniciar com '/'." };
   }
-  const url = new URL(cleanPath, SHOTGUN_BASE_URL);
-  if (url.origin !== SHOTGUN_BASE_URL) {
+  // Smartboard endpoints (/api/shotgun/...) live on smartboard-api.shotgun.live (api.shotgun.live returns 404)
+  if (cleanPath.startsWith("/api/shotgun/") && cleanBase === "https://api.shotgun.live") {
+    cleanBase = "https://smartboard-api.shotgun.live";
+  }
+  if (!ALLOWED_SHOTGUN_ORIGINS.has(cleanBase)) {
+    return { ok: false, status: 400, data: null, error: "Host Shotgun não permitido." };
+  }
+  const url = new URL(cleanPath, cleanBase);
+  if (!ALLOWED_SHOTGUN_ORIGINS.has(url.origin)) {
     return { ok: false, status: 400, data: null, error: "Host não permitido." };
   }
   const key = String(apiKey || "").trim();
@@ -813,9 +863,445 @@ ipcMain.handle("shotgun:request", async (_event, { path: reqPath = "", method = 
   if (key && !url.searchParams.has("key")) {
     url.searchParams.set("key", key);
   }
-  const headers = key ? { Authorization: `Bearer ${key}` } : {};
-  return httpsJsonRequest(url.toString(), { method, headers });
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  return httpsJsonRequest(url.toString(), { method, headers, body });
 });
+
+// ==================== EXTERNAL BROWSER ACCESS + CLOUDFLARED TUNNEL ====================
+const EXT_MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8"
+};
+
+let extCloudflaredProc = null;
+let extInfo = {
+  running: false,
+  port: 8787,
+  token: "",
+  room: "",
+  mode: "browser",
+  publicUrl: "",
+  cloudflaredInstalled: null,
+  cloudflaredNotice: ""
+};
+
+function findCloudflaredBin() {
+  if (process.platform === "win32") {
+    const candidates = [
+      path.join(process.env.LOCALAPPDATA || "", "Microsoft", "WinGet", "Links", "cloudflared.exe"),
+      "C:\\Program Files\\cloudflared\\cloudflared.exe",
+      "C:\\Program Files (x86)\\cloudflared\\cloudflared.exe"
+    ];
+    for (const c of candidates) {
+      if (c && fs.existsSync(c)) return c;
+    }
+  }
+  return "cloudflared";
+}
+
+function startCloudflaredTunnel(port) {
+  return new Promise((resolve) => {
+    const bin = findCloudflaredBin();
+    let settled = false;
+    let outputBuf = "";
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    let proc;
+    try {
+      proc = spawn(bin, ["tunnel", "--url", `http://127.0.0.1:${port}`, "--no-autoupdate"], {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+    } catch (err) {
+      return finish({ installed: false, url: "", notice: "cloudflared não encontrado. Instale com: winget install Cloudflare.cloudflared" });
+    }
+
+    extCloudflaredProc = proc;
+    const timer = setTimeout(() => {
+      finish({ installed: true, url: extInfo.publicUrl || "", notice: extInfo.publicUrl ? "" : "Túnel Cloudflared iniciando em segundo plano..." });
+    }, 6500);
+
+    const handleChunk = (chunk) => {
+      outputBuf += chunk.toString("utf-8");
+      const m = outputBuf.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (m) {
+        extInfo.publicUrl = m[0];
+        extInfo.cloudflaredInstalled = true;
+        extInfo.cloudflaredNotice = "";
+        clearTimeout(timer);
+        finish({ installed: true, url: m[0], notice: "" });
+      }
+    };
+
+    proc.stdout?.on("data", handleChunk);
+    proc.stderr?.on("data", handleChunk);
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      extCloudflaredProc = null;
+      const missing = err?.code === "ENOENT";
+      finish({
+        installed: !missing,
+        url: "",
+        notice: missing
+          ? "cloudflared não instalado. Para link público HTTPS, execute: winget install Cloudflare.cloudflared (Acesso via LAN/localhost continua ativo)."
+          : (err?.message || "Erro ao iniciar cloudflared.")
+      });
+    });
+    proc.on("exit", () => {
+      if (extCloudflaredProc === proc) extCloudflaredProc = null;
+    });
+  });
+}
+
+function getExternalAccessStatusPayload() {
+  const ips = getLocalIPs();
+  const room = hostConfig.room || extInfo.room || "sala-producao";
+  const token = hostConfig.participantToken || "";
+  const includePwd = !extInfo.separatePassword && hostConfig.password;
+  const qp = token
+    ? `/join?room=${encodeURIComponent(room)}&token=${encodeURIComponent(token)}${includePwd ? `&pwd=${encodeURIComponent(hostConfig.password)}` : ""}`
+    : "";
+  const port = embeddedPort;
+  let usersCount = 0;
+  try { usersCount = getAccessStore(app.getPath("userData"))?.countUsers?.() || 0; } catch (_) {}
+  return {
+    running: Boolean(extInfo.running),
+    port,
+    token,
+    hostToken: hostConfig.hostToken || "",
+    room,
+    mode: extInfo.mode || "browser",
+    publicUrl: extInfo.publicUrl || "",
+    cloudflaredInstalled: extInfo.cloudflaredInstalled,
+    cloudflaredNotice: extInfo.cloudflaredNotice || "",
+    clientsCount: embeddedWss ? embeddedWss.clients.size : 0,
+    lan: embeddedLan,
+    bindHost: embeddedBindHost,
+    hasPassword: Boolean(hostConfig.password),
+    separatePassword: Boolean(extInfo.separatePassword),
+    usersCount,
+    wsLocalUrl: embeddedWss ? `ws://127.0.0.1:${port}/ws` : "",
+    localLink: qp ? `http://127.0.0.1:${port}${qp}` : "",
+    lanLink: qp && ips[0] ? `http://${ips[0]}:${port}${qp}` : "",
+    publicLink: qp && extInfo.publicUrl ? `${extInfo.publicUrl}${qp}` : ""
+  };
+}
+
+async function stopExternalAccessServer() {
+  if (extCloudflaredProc) {
+    try { extCloudflaredProc.kill(); } catch {}
+    extCloudflaredProc = null;
+  }
+  // O servidor único (8787) NÃO é derrubado: apenas o túnel público é desligado.
+  extInfo = {
+    running: false,
+    port: embeddedPort,
+    token: hostConfig.participantToken || "",
+    room: hostConfig.room || "",
+    mode: "browser",
+    publicUrl: "",
+    cloudflaredInstalled: extInfo.cloudflaredInstalled,
+    cloudflaredNotice: ""
+  };
+  return { ok: true, ...getExternalAccessStatusPayload() };
+}
+
+async function startExternalAccessServer(opts = {}) {
+  const { initialState = null, room = "", mode = "browser", lan = true, separatePassword = false } = opts;
+  // O celular precisa alcançar a máquina pela rede: religa o servidor em 0.0.0.0.
+  if (!embeddedWss || (Boolean(lan) !== embeddedLan)) {
+    if (embeddedWss) await stopEmbeddedServer();
+    const started = await startEmbeddedServer({ room: room || "sala-producao", initialState, lan: Boolean(lan) });
+    if (!started?.ok) {
+      return { ok: false, error: started?.message || "Falha ao hospedar a sala na porta 8787." };
+    }
+  }
+  if (!extInfo.running) {
+    extInfo = {
+      running: true,
+      port: embeddedPort,
+      token: hostConfig.participantToken,
+      room: hostConfig.room,
+      mode: String(mode || "browser"),
+      separatePassword: Boolean(separatePassword),
+      publicUrl: "",
+      cloudflaredInstalled: extInfo.cloudflaredInstalled,
+      cloudflaredNotice: ""
+    };
+    const cf = await startCloudflaredTunnel(embeddedPort);
+    extInfo.cloudflaredInstalled = cf.installed;
+    if (cf.url) extInfo.publicUrl = cf.url;
+    if (cf.notice) extInfo.cloudflaredNotice = cf.notice;
+  }
+  return { ok: true, ...getExternalAccessStatusPayload() };
+}
+
+// ==================== AUTH / ACESSO EXTERNO (CONTAS LOCAIS) ====================
+function accessStore() {
+  return getAccessStore(app.getPath("userData"));
+}
+
+ipcMain.handle("auth:listUsers", () => {
+  try { return { ok: true, users: accessStore().listUsers() }; }
+  catch (err) { return { ok: false, reason: err?.message || "Erro ao listar contas.", users: [] }; }
+});
+ipcMain.handle("auth:createUser", (_e, { username = "", password = "" } = {}) => {
+  try { return accessStore().createUser(username, password); }
+  catch (err) { return { ok: false, reason: err?.message || "Erro ao criar conta." }; }
+});
+ipcMain.handle("auth:deleteUser", (_e, id) => {
+  try { return accessStore().deleteUser(id); }
+  catch (err) { return { ok: false, reason: err?.message || "Erro ao excluir conta." }; }
+});
+ipcMain.handle("auth:hasUsers", () => {
+  try { return { ok: true, hasUsers: accessStore().countUsers() > 0 }; }
+  catch (_) { return { ok: false, hasUsers: false }; }
+});
+
+// ==================== ANEXOS & PLANILHAS ====================
+ipcMain.handle("attachment:save", (_e, { name = "arquivo", dataBase64 = "", textContent = "", mime = "" } = {}) => {
+  try {
+    const buf = dataBase64
+      ? Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ""), "base64")
+      : Buffer.from(String(textContent || ""), "utf8");
+    if (!buf.length) return { ok: false, reason: "Arquivo vazio." };
+    return accessStore().saveAttachment(name, buf, mime || "application/octet-stream");
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro ao salvar anexo." };
+  }
+});
+ipcMain.handle("attachment:read", (_e, id) => {
+  try {
+    const att = accessStore().getAttachment(id);
+    if (!att) return { ok: false, reason: "Anexo não encontrado." };
+    return { ok: true, meta: att.meta, dataUrl: `data:${att.meta.mime};base64,${fs.readFileSync(att.filePath).toString("base64")}` };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro ao ler anexo." };
+  }
+});
+ipcMain.handle("files:parseSpreadsheet", (_e, { dataBase64 = "", name = "", text = "" } = {}) => {
+  try {
+    const cleanName = String(name || "").toLowerCase();
+    if (/\.xlsx$/.test(cleanName) || (dataBase64 && String(dataBase64).length > 64)) {
+      const buf = dataBase64
+        ? Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ""), "base64")
+        : Buffer.from(String(text || ""), "utf8");
+      try {
+        const parsed = parseXlsxBuffer(buf);
+        return { ok: true, format: "xlsx", rows: parsed.rows };
+      } catch (xlsxErr) {
+        if (!text) return { ok: false, reason: xlsxErr?.message || "XLSX inválido." };
+      }
+    }
+    const raw = text || (dataBase64
+      ? Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ""), "base64").toString("utf8")
+      : "");
+    const delimiter = raw.includes("\t") ? "\t" : (raw.includes(";") ? ";" : ",");
+    const rows = String(raw || "")
+      .split(/\r?\n/)
+      .filter(line => line.trim())
+      .map(line => line.split(delimiter).map(cell => cell.trim().replace(/^"|"$/g, "")));
+    return { ok: true, format: "csv", rows };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro ao ler planilha." };
+  }
+});
+
+// ==================== GOOGLE DRIVE (OAuth PKCE loopback + upload) ====================
+let driveAuthServer = null;
+
+async function driveRefreshToken() {
+  const access = accessStore();
+  const cfg = access.getDriveConfig();
+  const tok = access.getDriveToken();
+  if (!cfg) return { ok: false, needsSetup: true, reason: "Client ID do Google não configurado." };
+  if (tok?.access_token && tok.expires_at && tok.expires_at > Date.now() + 60000) return { ok: true, token: tok.access_token };
+  if (!tok?.refresh_token) return { ok: false, needsLogin: true, reason: "Conecte sua conta Google novamente." };
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret || "",
+        refresh_token: tok.refresh_token,
+        grant_type: "refresh_token"
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.access_token) return { ok: false, reason: data.error_description || "Falha ao renovar token do Drive." };
+    access.setDriveToken({
+      ...tok,
+      access_token: data.access_token,
+      expires_at: Date.now() + (Number(data.expires_in) || 3600) * 1000
+    });
+    return { ok: true, token: data.access_token };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro de rede ao renovar token." };
+  }
+}
+
+ipcMain.handle("drive:status", async () => {
+  const access = accessStore();
+  const cfg = access.getDriveConfig();
+  const tok = access.getDriveToken();
+  return {
+    ok: true,
+    configured: Boolean(cfg),
+    connected: Boolean(tok?.refresh_token),
+    redirectUri: "http://127.0.0.1:4788/oauth2/callback",
+    scope: "https://www.googleapis.com/auth/drive.file"
+  };
+});
+
+ipcMain.handle("drive:connect", async () => {
+  const access = accessStore();
+  const cfg = access.getDriveConfig();
+  if (!cfg?.clientId) return { ok: false, needsSetup: true, reason: "Informe o Client ID do Google nas configurações." };
+
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const redirectUri = "http://127.0.0.1:4788/oauth2/callback";
+  const authUrl = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+    client_id: cfg.clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: "https://www.googleapis.com/auth/drive.file",
+    access_type: "offline",
+    prompt: "consent",
+    code_challenge: challenge,
+    code_challenge_method: "S256"
+  }).toString();
+
+  if (driveAuthServer) { try { driveAuthServer.close(); } catch (_) {} driveAuthServer = null; }
+
+  const code = await new Promise((resolve) => {
+    const finish = (value) => {
+      try { driveAuthServer?.close(); } catch (_) {}
+      driveAuthServer = null;
+      resolve(value);
+    };
+    driveAuthServer = http.createServer(async (req, res) => {
+      const u = new URL(req.url || "/", "http://127.0.0.1:4788");
+      if (!u.pathname.startsWith("/oauth2/callback")) {
+        res.writeHead(404); res.end("Not found"); return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<h2>STAGE//OS</h2><p>Autorização recebida. Você pode voltar ao aplicativo.</p>");
+      finish(u.searchParams.get("code") || "");
+    });
+    driveAuthServer.once("error", () => finish(""));
+    driveAuthServer.listen(4788, "127.0.0.1", () => {
+      shell.openExternal(authUrl).catch(() => {});
+    });
+    setTimeout(() => finish(""), 5 * 60 * 1000);
+  });
+
+  if (!code) return { ok: false, reason: "Autorização cancelada ou expirada." };
+
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret || "",
+        code,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.access_token) return { ok: false, reason: data.error_description || "Falha ao obter token." };
+    access.setDriveToken({
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || access.getDriveToken()?.refresh_token || "",
+      expires_at: Date.now() + (Number(data.expires_in) || 3600) * 1000
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro ao concluir OAuth." };
+  }
+});
+
+ipcMain.handle("drive:syncFile", async (_e, { id = "", name = "arquivo", url = "", attachmentId = "", dataBase64 = "", mime = "" } = {}) => {
+  const refreshed = await driveRefreshToken();
+  if (!refreshed.ok) return { ok: false, needsSetup: refreshed.needsSetup, reason: refreshed.reason };
+  try {
+    // Sobe o arquivo real quando existe anexo local; senão, um comprovante em texto.
+    let bytes = null;
+    let fileName = String(name || "arquivo");
+    let mimeType = String(mime || "application/octet-stream");
+    if (attachmentId) {
+      const att = accessStore().getAttachment(attachmentId);
+      if (att?.filePath) {
+        bytes = fs.readFileSync(att.filePath);
+        fileName = att.meta?.name || fileName;
+        mimeType = att.meta?.mime || mimeType;
+      }
+    } else if (dataBase64) {
+      bytes = Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ""), "base64");
+    }
+    const boundary = "stageos" + Date.now().toString(36);
+    const metadataObj = bytes ? { name: fileName } : { name: `${fileName}.stageos.txt` };
+    const metadata = JSON.stringify(metadataObj);
+    const payloadText = `STAGE//OS\nArquivo: ${name}\nRef: ${id}\nURL: ${url || "-"}\nSincronizado em: ${new Date().toISOString()}`;
+    const body = [
+      `--${boundary}`,
+      "Content-Type: application/json; charset=UTF-8",
+      "",
+      metadata,
+      `--${boundary}`,
+      `Content-Type: ${bytes ? mimeType : "text/plain; charset=UTF-8"}`,
+      bytes ? "Content-Transfer-Encoding: base64" : "",
+      "",
+      bytes ? bytes.toString("base64") : payloadText,
+      `--${boundary}--`
+    ].filter((line, idx) => line !== "" || idx > 0).join("\r\n");
+    const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${refreshed.token}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`
+      },
+      body
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return { ok: false, reason: `Drive HTTP ${res.status}: ${txt.slice(0, 160)}` };
+    }
+    const data = await res.json();
+    return { ok: true, driveId: data.id || "" };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Erro ao enviar ao Drive." };
+  }
+});
+
+ipcMain.handle("drive:setConfig", (_e, { clientId = "", clientSecret = "" } = {}) => {
+  accessStore().setDriveConfig({ clientId: String(clientId || "").trim(), clientSecret: String(clientSecret || "").trim() });
+  return { ok: true };
+});
+
+ipcMain.handle("external:start", (_e, opts) => startExternalAccessServer(opts || {}));
+ipcMain.handle("external:stop", () => stopExternalAccessServer());
+ipcMain.handle("external:status", () => getExternalAccessStatusPayload());
 
 // ==================== LOCAL FILES PICKER, READER & CHAT ATTACHMENT SAVE ====================
 const TEXT_EXT_RE = /\.(txt|csv|tsv|json|md|markdown|xml|html|htm|log|js|ts|css|yml|yaml|ini|sql)$/i;

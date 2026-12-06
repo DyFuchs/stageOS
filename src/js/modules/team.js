@@ -121,56 +121,86 @@ function ensureTeam(proj) {
   }
   if (!Array.isArray(proj.team.members)) proj.team.members = [];
 
-  // Sync local user profile into team.members (first user defaults to admin)
+  // Sync local identity into team.members — ADMIN apenas para o host/proprietário.
+  const selfId = store.session.userId || store.session.sessionId;
   const meName = store.session.name || "Produtor(a)";
   const u = store.state.user || {};
-  let meMember = proj.team.members.find(m => m.isLocalOwner || m.id === meName || m.name === meName);
+  const primaryUserId = store.getAccounts?.().list?.[0]?.userId || null;
+  const hostIdentity = collab.isHost || proj.hostId === selfId || (!proj.hostId && (!primaryUserId || primaryUserId === selfId));
+  let meMember = proj.team.members.find(m =>
+    (m.userId && m.userId === selfId) ||
+    m.isLocalOwner ||
+    (!m.claimed && (m.name === meName || m.id === meName))
+  );
   const localProfile = {
+    userId: selfId,
+    claimed: true,
     name: meName,
     color: store.session.color || u.color || "#00f0b5",
-    email: !store.session.isTestPeer ? (u.email || "") : (store.session.email || ""),
-    bio: !store.session.isTestPeer ? (u.bio || "") : "",
-    avatar: !store.session.isTestPeer ? (u.avatar || "") : "",
-    socials: !store.session.isTestPeer ? structuredClone(u.socials || []) : [],
-    contacts: !store.session.isTestPeer ? structuredClone(u.contacts || { phone: "", whatsapp: "", website: "" }) : { phone: "", whatsapp: "", website: "" },
-    pixKey: !store.session.isTestPeer ? (u.pixKey || "") : "",
-    github: !store.session.isTestPeer ? (u.github || "") : ""
+    email: u.email || store.session.email || "",
+    bio: u.bio || "",
+    avatar: u.avatar || store.session.avatar || "",
+    socials: structuredClone(u.socials || []),
+    contacts: structuredClone(u.contacts || { phone: "", whatsapp: "", website: "" }),
+    pixKey: u.pixKey || "",
+    github: u.github || ""
   };
 
   if (!meMember) {
-    proj.team.members.unshift({
-      id: meName,
-      role: proj.team.members.length === 0 ? "admin" : "member",
-      isLocalOwner: !store.session.isTestPeer,
+    const hasAdmin = proj.team.members.some(m => m.role === "admin");
+    meMember = {
+      id: selfId,
+      role: hostIdentity && (!hasAdmin || proj.hostId === selfId) ? "admin" : "member",
+      isLocalOwner: hostIdentity,
       permOverrides: {},
+      presence: "Confirmado",
       ...localProfile
-    });
+    };
+    proj.team.members.unshift(meMember);
   } else {
+    if (!meMember.userId) meMember.userId = selfId;
+    if (meMember.claimed === false) meMember.claimed = true;
+    if (hostIdentity && meMember.role !== "admin" && !proj.team.members.some(m => m.role === "admin" && m !== meMember)) {
+      meMember.role = "admin";
+    }
+    if (hostIdentity) meMember.isLocalOwner = true;
     Object.assign(meMember, localProfile);
+    if (proj.hostId === selfId) meMember.role = "admin";
     if (!meMember.permOverrides || typeof meMember.permOverrides !== "object") meMember.permOverrides = {};
+    if (!Array.isArray(meMember.aliases)) meMember.aliases = [];
   }
 
-  // Sync online peers into member directory if missing
+  // Sync online peers into member directory if missing (identidade por userId)
   for (const [peerId, p] of collab.peers.entries()) {
     const pName = p.user?.name;
     if (!pName) continue;
-    let existing = proj.team.members.find(m => m.name === pName || m.id === pName || m.peerId === peerId);
+    const peerUserId = p.user?.userId || p.user?.id || peerId;
+    const profile = collab.getProfile?.(peerUserId) || {};
+    let existing = proj.team.members.find(m =>
+      (m.userId && m.userId === peerUserId) || m.peerId === peerId || (!m.userId && m.name === pName)
+    );
     if (!existing) {
       proj.team.members.push({
-        id: pName,
+        id: peerUserId,
+        userId: peerUserId,
         peerId,
+        claimed: true,
+        aliases: [],
         name: pName,
         color: p.user?.color || "#ff2a85",
-        avatar: p.user?.avatar || "",
-        bio: p.user?.bio || "",
+        avatar: profile.avatar || p.user?.avatar || "",
+        bio: profile.bio || p.user?.bio || "",
         role: "member",
         permOverrides: {}
       });
     } else {
       existing.peerId = peerId;
+      if (!existing.userId) existing.userId = peerUserId;
       if (p.user?.color) existing.color = p.user.color;
-      if (p.user?.avatar && !existing.avatar) existing.avatar = p.user.avatar;
+      const avatar = profile.avatar || p.user?.avatar;
+      if (avatar) existing.avatar = avatar;
       if (!existing.permOverrides || typeof existing.permOverrides !== "object") existing.permOverrides = {};
+      if (!Array.isArray(existing.aliases)) existing.aliases = [];
     }
   }
 
@@ -193,17 +223,84 @@ function getOnlinePeerForMember(member) {
 
 function isLocalMember(member) {
   if (!member) return false;
+  const selfId = store.session.userId || store.session.sessionId;
   return Boolean(
+    (member.userId && member.userId === selfId) ||
     member.isLocalOwner ||
-    member.name === store.session.name ||
-    member.id === store.session.name
+    (member.claimed !== true && !member.userId && (member.name === store.session.name || member.id === store.session.name))
   );
 }
 
 function getViewerRole(team) {
-  const me = store.session.name || "Produtor(a)";
-  const myMember = team.members.find(m => m.isLocalOwner || m.name === me || m.id === me);
-  return myMember?.role || "admin";
+  const selfId = store.session.userId || store.session.sessionId;
+  const myMember = team.members.find(m =>
+    (m.userId && m.userId === selfId) || m.isLocalOwner
+  );
+  if (myMember?.role) return myMember.role;
+  // Nunca promove convidado a admin por padrão.
+  return collab.isHost ? "admin" : "member";
+}
+
+function canKickMember(member, team) {
+  if (!member) return false;
+  if (isLocalMember(member)) return false;
+  const viewerRole = getViewerRole(team);
+  if (viewerRole !== "admin" && viewerRole !== "moderator") return false;
+  const admins = team.members.filter(m => m.role === "admin");
+  if (member.role === "admin" && admins.length <= 1) return false;
+  return viewerRole === "admin" || getRoleLevel(member.role || "member") < getRoleLevel(viewerRole);
+}
+
+function deleteTeamMember(member, team, ui) {
+  const proj = store.getActiveProject();
+  if (!proj || !member) return;
+  if (!canKickMember(member, team)) {
+    ui?.toast?.("Você não tem permissão para remover este membro.");
+    return;
+  }
+  const doDelete = () => {
+    store.pushUndoSnapshot(`Excluir membro ${member.name}`);
+    proj.team.members = team.members.filter(m => m !== member);
+    (proj.tasks || []).forEach(t => {
+      if (Array.isArray(t.owners)) t.owners = t.owners.filter(o => o !== member.name);
+      if (t.owner === member.name) t.owner = "";
+    });
+    logTeamActivity(`removeu ${member.name} da equipe`);
+    collab.send({ type: "member-delete", userId: member.userId || null, memberId: member.id, name: member.name });
+    store.save(true);
+    ui?.toast?.(`${member.name} removido da equipe.`);
+    if (store.state.activeModule === "team" && lastTeamMount) renderTeam(lastTeamMount.root, lastTeamMount.ui);
+  };
+  if (ui?.confirmModal) {
+    ui.confirmModal("Remover membro?", `Remover ${member.name} da equipe deste projeto? As tarefas dele ficarão sem responsável.`, doDelete);
+  } else if (window.confirm(`Remover ${member.name} da equipe?`)) {
+    doDelete();
+  }
+}
+
+function claimMemberForMe(member, team, ui) {
+  const proj = store.getActiveProject();
+  if (!proj || !member) return;
+  const selfId = store.session.userId || store.session.sessionId;
+  const u = store.state.user || {};
+  const prevName = member.name;
+  member.userId = selfId;
+  member.claimed = true;
+  member.isLocalOwner = Boolean(collab.isHost);
+  member.name = store.session.name;
+  member.email = u.email || member.email || "";
+  member.avatar = u.avatar || member.avatar || "";
+  member.bio = u.bio || member.bio || "";
+  member.aliases = Array.from(new Set([...(member.aliases || []), prevName].filter(Boolean)));
+  (proj.tasks || []).forEach(t => {
+    if (Array.isArray(t.owners)) t.owners = t.owners.map(o => o === prevName ? member.name : o);
+    if (t.owner === prevName) t.owner = member.name;
+  });
+  logTeamActivity(`vinculou o perfil "${prevName}" à própria conta`);
+  collab.send({ type: "member-claim", userId: selfId, memberId: member.id, name: member.name, prevName });
+  store.save(true);
+  ui?.toast?.(`Perfil vinculado à sua conta como ${member.name}.`);
+  if (store.state.activeModule === "team" && lastTeamMount) renderTeam(lastTeamMount.root, lastTeamMount.ui);
 }
 
 function getEffectiveMemberPerm(team, member, permKey) {
@@ -218,7 +315,9 @@ function renderAvatarHtml(member, size = 44) {
   const name = member?.name || member?.id || "M";
   const initials = esc(name.trim().slice(0, 2).toUpperCase());
   const color = esc(member?.color || "#00f0b5");
-  const av = (member?.avatar || "").trim();
+  const remote = member?.userId ? collab.getProfile?.(member.userId) : null;
+  const localAvatar = isLocalMember(member) ? (store.state.user?.avatar || store.session.avatar || "") : "";
+  const av = String(localAvatar || member?.avatar || remote?.avatar || "").trim();
   if (av && /^(https?:\/\/|data:image\/)/i.test(av)) {
     return `<img src="${esc(av)}" alt="${esc(name)}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;border:2px solid ${color};flex-shrink:0;display:block;">`;
   }
@@ -243,6 +342,24 @@ export function handleIncomingTeamEvent(msg) {
   const proj = store.getActiveProject();
   if (!proj || !msg) return;
   const team = ensureTeam(proj);
+
+  if (msg.type === "member-delete") {
+    const before = team.members.length;
+    team.members = team.members.filter(m =>
+      m.id !== msg.memberId &&
+      m.userId !== msg.userId &&
+      !(!m.userId && m.name === msg.name)
+    );
+    if (team.members.length !== before) store.save(false, true);
+  } else if (msg.type === "member-claim" && msg.userId) {
+    const m = team.members.find(x => x.id === msg.memberId || x.name === msg.prevName);
+    if (m) {
+      m.userId = msg.userId;
+      m.claimed = true;
+      if (msg.prevName) m.aliases = Array.from(new Set([...(m.aliases || []), msg.prevName]));
+      store.save(false, true);
+    }
+  }
 
   if (msg.type === "team-perm-change" && msg.role && msg.perms) {
     team.roles[msg.role] = { ...(team.roles[msg.role] || {}), ...msg.perms };
@@ -573,6 +690,8 @@ function openMemberProfileWindow(member, team, ui) {
                 </div>
                 <div style="margin-top:10px;">
                   ${buildMemberActionButtonsHtml(curMember)}
+                  ${(!curMember.claimed && !curMember.userId) ? `<button type="button" class="btn btn-sm btn-neon" id="mpClaim" style="margin-left:6px;">${svgIcon("user", 12)} Este é você? Vincular perfil</button>` : ""}
+                  ${canKickMember(curMember, curTeam) ? `<button type="button" class="btn btn-sm btn-danger" id="mpKick" style="margin-left:6px;">${svgIcon("trash", 12)} Remover da equipe</button>` : ""}
                 </div>
               </div>
             </div>
@@ -715,6 +834,15 @@ function openMemberProfileWindow(member, team, ui) {
             activeProfileTab = btn.dataset.ptab;
             renderProfileContent();
           };
+        });
+
+        bodyEl.querySelector("#mpClaim")?.addEventListener("click", () => {
+          claimMemberForMe(curMember, curTeam, ui);
+          closeFloatingWindow(winId);
+        });
+        bodyEl.querySelector("#mpKick")?.addEventListener("click", () => {
+          deleteTeamMember(curMember, curTeam, ui);
+          closeFloatingWindow(winId);
         });
 
         // Links & PIX
@@ -1163,6 +1291,8 @@ function renderMembersTab(container, team, ui) {
                       </button>
                       <span class="role-badge ${esc(m.role || "member")}" style="font-size:10px;padding:1px 7px;${getRoleBadgeStyle(m.role)}">${esc(ROLE_OPTIONS.find(r => r.id === (m.role || "member"))?.short || "Membro")}</span>
                       <button type="button" class="chip ${(PRESENCE_STATES.find(ps => ps.id === (m.presence || "Confirmado")) || PRESENCE_STATES[0]).cls}" data-presence-cycle="${esc(m.id)}" title="Clique para alternar check-in de presença (Dia do Evento)" style="cursor:pointer;font-size:9.5px;padding:1px 6px;">${esc(m.presence || "Confirmado")}</button>
+                      ${(!m.claimed && !m.userId) ? `<button type="button" class="btn btn-sm btn-ghost" data-claim-profile="${esc(m.id)}" title="Vincular este perfil à sua conta" style="padding:1px 6px;font-size:10px;">${svgIcon("user", 10)} Vincular</button>` : ""}
+                      ${canKickMember(m, team) ? `<button type="button" class="btn btn-sm btn-danger" data-kick-member="${esc(m.id)}" title="Remover ${esc(m.name)} da equipe" style="padding:1px 5px;font-size:10px;">${svgIcon("trash", 10)}</button>` : ""}
                       ${isOverloaded ? `<span class="chip chip-danger" style="font-size:9.5px;padding:1px 6px;" title="${pendingCount} tarefas pendentes">${svgIcon("alert", 10)} Sobrecarga (${pendingCount})</span>` : ""}
                     </div>
                     <div style="font-size:11px;color:${isOnline ? "var(--neon-cyan)" : "var(--muted)"};margin-top:2px;">
@@ -1230,6 +1360,22 @@ function renderMembersTab(container, team, ui) {
     el.onclick = () => {
       const m = team.members.find(x => x.id === el.dataset.openProfile || x.name === el.dataset.openProfile);
       if (m) openMemberProfileWindow(m, team, ui);
+    };
+  });
+
+  container.querySelectorAll("[data-kick-member]").forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const m = team.members.find(x => x.id === btn.dataset.kickMember);
+      if (m) deleteTeamMember(m, team, ui);
+    };
+  });
+
+  container.querySelectorAll("[data-claim-profile]").forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const m = team.members.find(x => x.id === btn.dataset.claimProfile);
+      if (m) claimMemberForMe(m, team, ui);
     };
   });
 

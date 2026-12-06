@@ -44,6 +44,26 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickFiles: (opts) => ipcRenderer.invoke("files:pick", opts),
   readLocalFile: (filePath) => ipcRenderer.invoke("files:readLocal", filePath),
   saveAttachment: (opts) => ipcRenderer.invoke("files:saveAttachment", opts),
+  startExternalAccess: (opts) => ipcRenderer.invoke("external:start", opts),
+  stopExternalAccess: () => ipcRenderer.invoke("external:stop"),
+  getExternalAccessStatus: () => ipcRenderer.invoke("external:status"),
+
+  // Contas de acesso ao navegador (login/senha criados pelo Host)
+  authListUsers: () => ipcRenderer.invoke("auth:listUsers"),
+  authCreateUser: (username, password) => ipcRenderer.invoke("auth:createUser", { username, password }),
+  authDeleteUser: (id) => ipcRenderer.invoke("auth:deleteUser", id),
+  authHasUsers: () => ipcRenderer.invoke("auth:hasUsers"),
+
+  // Anexos persistentes (fora do estado sincronizado)
+  attachmentSave: (opts) => ipcRenderer.invoke("attachment:save", opts),
+  attachmentRead: (id) => ipcRenderer.invoke("attachment:read", id),
+  parseSpreadsheet: (opts) => ipcRenderer.invoke("files:parseSpreadsheet", opts),
+
+  // Google Drive (OAuth PKCE loopback)
+  driveStatus: () => ipcRenderer.invoke("drive:status"),
+  driveConnect: () => ipcRenderer.invoke("drive:connect"),
+  driveSyncFile: (opts) => ipcRenderer.invoke("drive:syncFile", opts),
+  driveSetConfig: (clientId, clientSecret) => ipcRenderer.invoke("drive:setConfig", { clientId, clientSecret }),
 
   // Agent HTTP bridge
   onAgentRequest: (cb) => {

@@ -185,7 +185,7 @@ function hasNavigationAction(notif) {
   if (!notif) return false;
   if (runtimeCallbacks.has(notif.id)) return true;
   if (notif.navTarget) return true;
-  return notif.type === "mention" || notif.type === "task" || notif.type === "update";
+  return notif.type === "mention" || notif.type === "task" || notif.type === "update" || notif.type === "call";
 }
 
 function renderNotificationsPanel() {
@@ -227,7 +227,9 @@ function renderNotificationsPanel() {
         ? "Ir para Tarefas"
         : notif.type === "mention"
           ? "Ir para a menção"
-          : "Abrir";
+          : notif.type === "call"
+            ? "Ir para o item chamado"
+            : "Abrir";
     const actionHint = canNav
       ? (notif.read ? navHint : `Marcar como lida • ${navHint}`)
       : "Marcar como lida";
@@ -348,6 +350,7 @@ function getNotifIcon(type) {
     mention: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"></path></svg>',
     task: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>',
     update: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>',
+    call: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.05 5A5 5 0 0 1 19 8.95M15.05 1A9 9 0 0 1 23 8.94m-1 7.98v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>',
     system: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>'
   };
   return icons[type] || icons.info;
@@ -435,6 +438,7 @@ export function notifySuccess(title, message, onClick) { return notify({ title, 
 export function notifyWarning(title, message, onClick) { return notify({ title, message, type: "warning", onClick }); }
 export function notifyError(title, message, onClick) { return notify({ title, message, type: "error", onClick }); }
 export function notifyMention(title, message, onClick, meta = null) { return notify({ title, message, type: "mention", onClick, meta }); }
+export function notifyCall(title, message, navTarget = null) { return notify({ title, message, type: "call", navTarget, meta: { kind: "call" } }); }
 export function notifyTask(title, message, onClick, meta = null) { return notify({ title, message, type: "task", onClick, meta }); }
 export function notifyUpdate(title, message, onClick) { return notify({ title, message, type: "update", onClick }); }
 export function notifySystem(title, message, onClick) { return notify({ title, message, type: "system", onClick }); }

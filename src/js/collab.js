@@ -50,14 +50,76 @@ class CollabEngine {
     this._hlRaf = null;
     this._initialized = false;
     this._winUnsub = null;
+    this.isHost = false;
+    this.hostId = null;
+    this.selfId = store.session.userId || store.session.sessionId;
+    this.roomToken = "";
+    this.roomPassword = "";
+    this.profiles = new Map(); // userId -> { userId, name, color, avatar, bio }
+    this.onCallHere = null;
+    this.onMentionAll = null;
+    this.onProfileUpdate = null;
+    this.onAuthRequired = null;
   }
 
   getMe() {
     return {
-      id: store.session.sessionId,
+      id: this.selfId,
+      userId: this.selfId,
+      sessionId: store.session.sessionId,
       name: store.session.name,
       color: store.session.color
     };
+  }
+
+  getMyProfile() {
+    const u = store.state.user || {};
+    return {
+      userId: this.selfId,
+      name: store.session.name,
+      color: store.session.color,
+      avatar: u.avatar || "",
+      bio: u.bio || ""
+    };
+  }
+
+  getProfile(userId) {
+    if (!userId) return null;
+    return this.profiles.get(String(userId)) || null;
+  }
+
+  setProfile(profile) {
+    if (!profile || !profile.userId) return;
+    const prev = this.profiles.get(String(profile.userId)) || {};
+    this.profiles.set(String(profile.userId), { ...prev, ...profile });
+    const member = store.getActiveProject()?.team?.members?.find(m => m.userId === profile.userId);
+    if (member) {
+      if (profile.avatar !== undefined) member.avatar = profile.avatar;
+      if (profile.bio !== undefined) member.bio = profile.bio;
+      if (profile.name) member.name = profile.name;
+      if (profile.color) member.color = profile.color;
+    }
+    this.onProfileUpdate?.(profile);
+  }
+
+  broadcastProfile() {
+    if (!this.connectedWs) return;
+    const profile = this.getMyProfile();
+    this.setProfile(profile);
+    this.send({ type: "profile-update", profile });
+  }
+
+  sendCallHere({ module, targetId, label, to }) {
+    if (!this.connectedWs) return false;
+    this.send({
+      type: "call-here",
+      module: String(module || "overview"),
+      targetId: targetId || null,
+      label: String(label || ""),
+      to: Array.isArray(to) && to.length ? to : ["all"],
+      from: { userId: this.selfId, name: store.session.name, color: store.session.color }
+    });
+    return true;
   }
 
   getMyBot() {
@@ -132,7 +194,7 @@ class CollabEngine {
     return next;
   }
 
-  init({ onPeersChange, onRemoteState, onNavigateToPeer, onRemoteTaskEdit, onAiEvent, onTeamEvent, onTyping } = {}) {
+  init({ onPeersChange, onRemoteState, onNavigateToPeer, onRemoteTaskEdit, onAiEvent, onTeamEvent, onTyping, onCallHere, onProfileUpdate, onMentionAll } = {}) {
     this.overlay = document.getElementById("collabOverlay");
     this.remoteWinLayer = document.getElementById("remoteWindowsLayer");
     this.hubRoot = document.getElementById("collabHubRoot");
@@ -151,6 +213,9 @@ class CollabEngine {
     this.onAiEvent = onAiEvent || null;
     this.onTeamEvent = onTeamEvent || null;
     this.onTyping = onTyping || null;
+    this.onCallHere = onCallHere || null;
+    this.onProfileUpdate = onProfileUpdate || null;
+    this.onMentionAll = onMentionAll || null;
 
     if (!this._initialized) {
       this._initialized = true;
@@ -213,6 +278,8 @@ class CollabEngine {
     }
     this.connectedWs = false;
     this.currentRoom = "";
+    this.isHost = false;
+    this.hostId = null;
     this.peers.clear();
     this.remoteWindows.clear();
     this.notifyPeers();
@@ -256,10 +323,12 @@ class CollabEngine {
           token: cleanToken,
           isHost: Boolean(isHost),
           user: this.getMe(),
+          profile: this.getMyProfile(),
+          hostId: store.session.userId || store.session.sessionId,
           bot: this.getMyBot(),
           focus: this.lastLocalFocus,
           windowState: this.lastLocalWindow,
-          state: isHost ? { projects: store.state.projects, activeProjectId: store.state.activeProjectId } : null
+          state: isHost ? { projects: this.stripInlineAvatars(store.state.projects), activeProjectId: store.state.activeProjectId } : null
         }));
       };
 
@@ -295,10 +364,20 @@ class CollabEngine {
             clearTimeout(timeout);
             this.connectedWs = true;
             this.currentRoom = msg.room || cleanRoom;
+            this.isHost = Boolean(isHost || msg.isHost);
+            this.hostId = msg.hostId || this.hostId;
+            this.roomToken = cleanToken;
+            this.roomPassword = String(password || "");
             store.session.loggedIn = true;
+            const proj = store.getActiveProject();
+            if (proj && this.isHost) {
+              proj.hostId = this.selfId;
+              if (!Number.isFinite(Number(proj.rev))) proj.rev = 1;
+            }
+            this.setProfile(this.getMyProfile());
             this.notifyPeers();
             this.renderHub();
-            done({ ok: true, room: this.currentRoom, state: msg.state });
+            done({ ok: true, room: this.currentRoom, state: msg.state, isHost: this.isHost });
             return;
           }
           this.handleMessage(msg);
@@ -341,9 +420,30 @@ class CollabEngine {
     }
   }
 
+  // Base64 de avatar/anexo nunca entra no estado sincronizado: avatar vai por profile-update
+  // e binário fica no disco (attachmentId + /files/:id).
+  stripInlineAvatars(projects) {
+    return JSON.parse(JSON.stringify(projects, (key, value) =>
+      (key === "avatar" || key === "dataUrl") && typeof value === "string" && value.startsWith("data:") ? "" : value
+    ));
+  }
+
   broadcastProjects() {
     if (!this.connectedWs) return;
-    this.send({ type: "sync-projects", projects: store.state.projects, activeProjectId: store.state.activeProjectId });
+    const proj = store.getActiveProject();
+    if (proj && this.isHost) {
+      proj.hostId = this.selfId;
+      proj.rev = (Number(proj.rev) || 0) + 1;
+    }
+    this.send({
+      type: "sync-projects",
+      projects: this.stripInlineAvatars(store.state.projects),
+      activeProjectId: store.state.activeProjectId,
+      hostId: this.isHost ? this.selfId : (this.hostId || null),
+      fromHost: this.isHost,
+      fromUserId: this.selfId,
+      rev: Number(proj?.rev) || 0
+    });
   }
 
   broadcastModuleChange(modId) {
@@ -408,9 +508,11 @@ class CollabEngine {
         p.module = msg.focus.module || p.module;
         p.ts = msg.focus.ts || Date.now();
       }
+      if (msg.user?.userId) this.setProfile({ ...(msg.profile || {}), userId: msg.user.userId, name: msg.user.name, color: msg.user.color });
+      if (msg.hostId && !this.hostId) this.hostId = msg.hostId;
       if (msg.windowState) this.upsertRemoteWindow(msg.senderId, msg.user, msg.windowState);
       if (msg.bot) p.bot = msg.bot;
-      this.send({ type: "hello", user: this.getMe(), bot: this.getMyBot(), focus: this.lastLocalFocus, windowState: this.lastLocalWindow });
+      this.send({ type: "hello", user: this.getMe(), profile: this.getMyProfile(), bot: this.getMyBot(), focus: this.lastLocalFocus, windowState: this.lastLocalWindow });
       this.notifyPeers();
       this.renderHighlights();
       this.renderRemoteWindows();
@@ -424,11 +526,26 @@ class CollabEngine {
         p.ts = msg.focus.ts || Date.now();
       }
       if (msg.bot) p.bot = msg.bot;
+      if (msg.profile?.userId) this.setProfile(msg.profile);
+      else if (msg.user?.userId) this.setProfile({ userId: msg.user.userId, name: msg.user.name, color: msg.user.color });
       if (msg.windowState) this.upsertRemoteWindow(msg.senderId, msg.user, msg.windowState);
       this.notifyPeers();
       this.renderHighlights();
       this.renderRemoteWindows();
       this.renderHub();
+    } else if (msg.type === "profile-update" && msg.profile) {
+      this.setProfile(msg.profile);
+      this.notifyPeers();
+      this.renderHub();
+    } else if (msg.type === "call-here") {
+      const targets = Array.isArray(msg.to) ? msg.to : ["all"];
+      if (targets.includes("all") || targets.includes(this.selfId) || targets.includes(store.session.name)) {
+        this.onCallHere?.(msg);
+      }
+    } else if (msg.type === "mention-all") {
+      this.onMentionAll?.(msg);
+    } else if (msg.type === "member-delete" || msg.type === "member-claim") {
+      this.onTeamEvent?.(msg);
     } else if (msg.type === "bot-announce" && msg.bot) {
       const p = this.ensurePeer(msg.senderId, msg.user);
       p.bot = msg.bot;
@@ -483,7 +600,7 @@ class CollabEngine {
       this.renderRemoteWindows();
       this.renderHub();
     } else if (msg.type === "sync-projects" && Array.isArray(msg.projects)) {
-      this.onRemoteState?.(msg.projects, msg.activeProjectId);
+      this.onRemoteState?.(msg.projects, msg.activeProjectId, msg);
     } else if (msg.type === "team-perm-change" && msg.role && msg.perms) {
       const proj = store.getActiveProject();
       if (proj?.team) {

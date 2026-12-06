@@ -1414,11 +1414,18 @@ export function handleIncomingAiEvent(msg) {
       window.stageUi?.playChime?.();
     }
 
-    const txtLower = (msg.message.content || "").toLowerCase();
+    const contentRaw = msg.message.content || "";
+    const txtLower = contentRaw.toLowerCase();
     const myNameLow = (store.session.name || "").toLowerCase();
     const prefs = store.state.settings.chatPrefs || {};
-    if (prefs.notifyMentions !== false && myNameLow && txtLower.includes(`@${myNameLow}`) && msg.message.authorId !== store.session.sessionId) {
-      notifyMention(`Menção em Mensagens por ${msg.message.authorName}`, msg.message.content, { module: "ai" });
+    const mentionedAll = /(^|\s)@all\b/i.test(contentRaw);
+    const mentionedMe = Boolean(myNameLow) && txtLower.includes(`@${myNameLow}`);
+    if (prefs.notifyMentions !== false && (mentionedAll || mentionedMe) && msg.message.authorId !== store.session.sessionId) {
+      notifyMention(
+        mentionedAll ? `@all em Mensagens por ${msg.message.authorName}` : `Menção em Mensagens por ${msg.message.authorName}`,
+        contentRaw,
+        { module: "ai" }
+      );
     }
 
     if (msg.message.senderType === "human") {

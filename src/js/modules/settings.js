@@ -14,9 +14,26 @@ import { svgIcon, hasIcon } from "../utils/icons.js";
 import { fetchShotgunEvents, syncShotgunToProject } from "../utils/shotgun.js";
 import { MODULE_CATALOG, COLOR_PRESETS } from "../templates.js";
 import { collab } from "../collab.js";
+import { buildJoinLink } from "../rooms.js";
 
 let activeSettingsTab = "geral";
 let selectedAgentProfileId = null;
+let externalAccessState = {
+  running: false,
+  port: 8787,
+  token: "",
+  room: "externo",
+  localUrl: "",
+  lanUrl: "",
+  publicUrl: "",
+  wsLocalUrl: "",
+  localLink: "",
+  lanLink: "",
+  publicLink: "",
+  clientsCount: 0,
+  cloudflaredInstalled: true,
+  cloudflaredNotice: ""
+};
 
 const SOCIAL_TYPES = [
   { id: "instagram", label: "Instagram", placeholder: "https://instagram.com/seuperfil" },
@@ -97,11 +114,12 @@ function syncUserProfileToTeam(prevName = null) {
   if (!proj.team) proj.team = { activities: [], board: { nodes: [], edges: [] }, roles: {}, members: [] };
   if (!Array.isArray(proj.team.members)) proj.team.members = [];
 
+  const selfId = store.session.userId || store.session.sessionId || "";
   const lookupNames = [prevName, store.session.name, u.name].filter(Boolean);
   let member = proj.team.members.find(m =>
-    m.isLocalOwner ||
-    lookupNames.includes(m.name) ||
-    lookupNames.includes(m.id)
+    (selfId && m.userId === selfId) ||
+    (store.session.isTestPeer && m.isLocalOwner) ||
+    (store.session.isTestPeer && (lookupNames.includes(m.name) || lookupNames.includes(m.id)))
   );
 
   const profilePayload = {
@@ -118,15 +136,31 @@ function syncUserProfileToTeam(prevName = null) {
 
   if (member) {
     Object.assign(member, profilePayload);
-    if (!member.id) member.id = store.session.name;
+    if (!member.id) member.id = selfId || store.session.name;
+    if (selfId && !member.userId) member.userId = selfId;
+    // Cargos nunca são promovidos por editar o perfil: só o Host concede ADM.
+    if (collab.isHost && !member.role) member.role = "admin";
   } else {
     proj.team.members.unshift({
-      id: store.session.name,
-      role: proj.team.members.length === 0 ? "admin" : "member",
-      isLocalOwner: !store.session.isTestPeer,
+      id: selfId || store.session.name,
+      userId: selfId,
+      claimed: true,
+      role: collab.isHost ? "admin" : "member",
+      isLocalOwner: Boolean(collab.isHost),
       ...profilePayload
     });
   }
+
+  if (!store.session.isTestPeer && store.account) {
+    store.updateAccountProfile({
+      name: profilePayload.name,
+      email: profilePayload.email,
+      color: profilePayload.color,
+      avatar: profilePayload.avatar
+    });
+  }
+  // Avatar/bio vão por profile-update (fora do estado), nunca no cursor nem no snapshot.
+  collab.broadcastProfile?.();
 }
 
 function ensureAiProfiles(settings) {
@@ -201,6 +235,16 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
   const lanHint = appInfo.localIPs?.length
     ? `ws://${appInfo.localIPs[0]}:${appInfo.serverPort || 8787}`
     : `ws://localhost:${appInfo.serverPort || 8787}`;
+  const hostJoinLink = appInfo.serverRunning
+    ? buildJoinLink({
+        ws: lanHint,
+        room: appInfo.hostRoom || settings.collabRoom || "sala-producao",
+        token: appInfo.participantToken || "",
+        password: settings.separateRoomPassword ? "" : (settings.collabPassword || ""),
+        hostId: store.session.userId || "",
+        name: store.state.user.name || ""
+      })
+    : "";
 
   if (!settings.floatingOrbs) settings.floatingOrbs = { taskDock: true, collabHub: true };
   if (!settings.githubOwner) settings.githubOwner = "DyFuchs";
@@ -234,7 +278,6 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
               <h3>
                 <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("user", 16)} Meu Perfil na Equipe</span>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-neon" id="btnManagePhases">${svgIcon("tags", 13)} Gerenciar Fases do Projeto</button>
                   <button type="button" class="btn btn-sm" id="btnOpenShortcutsFromSettings">${svgIcon("keyboard", 13)} Atalhos (?)</button>
                   <button type="button" class="btn btn-sm" id="btnOpenTrashFromSettings">${svgIcon("archive", 13)} Lixeira 30d (${activeProjTrashCount})</button>
                 </div>
@@ -287,15 +330,23 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
             <!-- Host & Salas Colaborativas -->
             <div class="card">
               <h3 style="justify-content:flex-start;">${svgIcon("radio", 15)} Host &amp; Salas Colaborativas</h3>
-              <div class="info-banner" style="margin-bottom:12px;">
-                ${appInfo.serverRunning
-                  ? `<strong>Host Ativo!</strong> Passe para sua equipe:<br>
-                     Endereço: <span class="mono">${esc(lanHint)}</span> (ou <span class="mono">ws://localhost:${appInfo.serverPort}</span> neste PC)<br>
-                     Sala: <strong class="mono">${esc(appInfo.hostRoom)}</strong><br>
-                     <strong>Token Participante:</strong> <span class="mono" id="lblPartToken">${esc(appInfo.participantToken || "")}</span>
-                     <button type="button" class="btn btn-sm btn-ghost" id="btnCopyPartToken" style="padding:2px 6px;margin-left:4px;">${svgIcon("copy", 12)} Copiar</button><br>
-                     <strong>Token Host:</strong> <span class="mono">${esc(appInfo.hostToken || "")}</span>`
-                  : `<strong>Testar no mesmo PC:</strong> 1) Crie um projeto e clique em <em>Hospedar Sala</em>. 2) Clique em <em>Janela 2 (Zerada)</em>. 3) Na Janela 2, clique em <em>Entrar em Sala</em> e cole o Token Participante.`}
+              <div class="info-banner" style="margin-bottom:12px;display:flex;flex-direction:column;gap:7px;">
+                ${appInfo.serverRunning ? `
+                  <div><strong>Host ativo!</strong> Envie um único link para a equipe — ele já leva endereço, sala e token.</div>
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <input type="text" id="hostJoinLink" class="mono" readonly value="${esc(hostJoinLink)}"
+                      style="flex:1 1 240px;font-size:11px;padding:6px 8px;min-width:0;">
+                    <button type="button" class="btn btn-sm btn-neon" id="btnCopyHostLink">${svgIcon("copy", 12)} Copiar Link</button>
+                  </div>
+                  <div style="font-size:11px;color:var(--muted);">
+                    Sala <span class="mono">${esc(appInfo.hostRoom)}</span> • token de convite incluído.
+                    <button type="button" class="btn btn-sm btn-ghost" id="btnShowHostTokens" style="padding:1px 7px;font-size:10.5px;">Ver tokens</button>
+                  </div>
+                  <div id="hostTokensBox" style="display:none;font-size:11px;line-height:1.6;">
+                    Participante: <span class="mono">${esc(appInfo.participantToken || "")}</span><br>
+                    Host: <span class="mono">${esc(appInfo.hostToken || "")}</span>
+                  </div>
+                ` : `<strong>Testar no mesmo PC:</strong> 1) Crie um projeto e clique em <em>Hospedar Sala</em>. 2) Clique em <em>Janela 2 (Zerada)</em>. 3) Entre com sua conta ou use o link exibido aqui.`}
               </div>
               <div class="grid-2" style="margin-bottom:12px;">
                 <div class="field"><label>Nome da Sala</label><input type="text" id="setRoom" value="${esc(settings.collabRoom)}" placeholder="sala-producao"></div>
@@ -309,6 +360,58 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
               <p style="font-size:11.5px;color:var(--muted);margin:10px 0 0;">
                 Dica: o tempo de expiração do Highlight fica no menu flutuante <strong>Acesso Rápido</strong>.
               </p>
+            </div>
+
+            <!-- Acesso Externo (navegador / celular) -->
+            <div class="card" id="externalAccessCard" style="grid-column:1 / -1;">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("globe", 15)} Acesso Externo (navegador / celular)</span>
+                <span class="chip ${externalAccessState.running ? "chip-cyan" : ""}" id="extStatusBadge">
+                  <span style="width:7px;height:7px;border-radius:50%;background:${externalAccessState.running ? "#22c55e" : "#64748b"};display:inline-block;"></span>
+                  ${externalAccessState.running ? "Online" : "Offline"}
+                </span>
+              </h3>
+              <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+                Um único servidor (porta 8787) serve o app, o tempo real e os arquivos. O celular entra pelo link público do Cloudflared ou pela rede local, com layout mobile e login próprio.
+              </p>
+              <div class="toolbar-group" style="margin-bottom:10px;flex-wrap:wrap;">
+                <button type="button" class="btn ${externalAccessState.running ? "btn-danger" : "btn-neon"} btn-sm" id="btnToggleExternalAccess">
+                  ${externalAccessState.running ? `${svgIcon("stop", 13)} Desligar Acesso Externo` : `${svgIcon("play", 13)} Ligar Acesso Externo`}
+                </button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshExternalStatus">${svgIcon("refresh", 13)} Atualizar</button>
+              </div>
+              <div id="extAccessDetails"></div>
+
+              <div class="section-micro" style="margin-top:12px;"><span>GOOGLE DRIVE (BACKUP OPCIONAL)</span></div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px;">
+                <span id="driveStatusText">Verificando…</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnDriveConnect">Conectar Google Drive</button>
+              </div>
+              <div class="grid-2" style="gap:8px;margin-bottom:7px;">
+                <div class="field"><label>Client ID (Google Cloud)</label><input type="text" id="driveClientId" placeholder="...apps.googleusercontent.com" autocomplete="off"></div>
+                <div class="field"><label>Client Secret (opcional p/ app desktop)</label><input type="password" id="driveClientSecret" placeholder="••••" autocomplete="off"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                <span style="font-size:10.5px;color:var(--muted);">Redirect: <span class="mono">http://127.0.0.1:4788/oauth2/callback</span> • escopo drive.file</span>
+                <button type="button" class="btn btn-sm" id="btnDriveSaveConfig">Salvar credenciais</button>
+              </div>
+
+              <div class="section-micro" style="margin-top:12px;"><span>CONTAS DE ACESSO (LOGIN NO NAVEGADOR)</span></div>
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">
+                O link de convite já autentica. As contas servem para entrar sem link (ex.: atalho no celular).
+              </div>
+              <div id="extUsersList" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;"></div>
+              <div class="grid-2" style="gap:8px;">
+                <div class="field"><label>Usuário</label><input type="text" id="extNewUser" placeholder="ex: equipe" autocomplete="off"></div>
+                <div class="field"><label>Senha (mín. 6)</label><input type="password" id="extNewPass" placeholder="••••••" autocomplete="new-password"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;">
+                  <input type="checkbox" id="setSeparatePassword" ${settings.separateRoomPassword ? "checked" : ""}>
+                  Senha da sala separada do link (não incluir no link)
+                </label>
+                <button type="button" class="btn btn-sm btn-neon" id="btnExtCreateUser">${svgIcon("plus", 12)} Criar conta</button>
+              </div>
             </div>
 
             <!-- Aparência, Presets de Cores, Zoom, Tela & Lembretes -->
@@ -1336,6 +1439,254 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
     else window.open(window.location.href + "?peer=2&clean=1", "_blank");
   };
 
+  // ==================== EXTERNAL ACCESS (CLOUDFLARED MOBILE) ====================
+  const syncExternalAccessView = (nextState) => {
+    if (nextState && typeof nextState === "object") {
+      externalAccessState = { ...externalAccessState, ...nextState };
+    }
+    const badge = root.querySelector("#extStatusBadge");
+    const toggleBtn = root.querySelector("#btnToggleExternalAccess");
+    const detailsEl = root.querySelector("#extAccessDetails");
+    if (!badge || !toggleBtn || !detailsEl) return;
+
+    const isOn = Boolean(externalAccessState.running);
+    badge.className = `chip ${isOn ? "chip-cyan" : ""}`;
+    badge.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${isOn ? "#22c55e" : "#64748b"};display:inline-block;"></span> ${isOn ? "Online" : "Offline"}`;
+
+    toggleBtn.className = `btn ${isOn ? "btn-danger" : "btn-neon"} btn-sm`;
+    toggleBtn.innerHTML = isOn
+      ? `${svgIcon("stop", 13)} Desligar Acesso Externo`
+      : `${svgIcon("play", 13)} Ligar Acesso Externo`;
+
+    if (!isOn) {
+      detailsEl.innerHTML = `
+        <div style="font-size:12px;color:var(--muted);padding:8px 10px;border:1px dashed var(--border);border-radius:8px;">
+          Acesso externo desligado. Clique em <strong>Ligar Acesso Externo</strong> para gerar um link seguro com token para seu celular.
+        </div>
+      `;
+      return;
+    }
+
+    const pubUrl = externalAccessState.publicLink || externalAccessState.publicUrl || "";
+    const lanUrl = externalAccessState.lanLink || externalAccessState.localLink || "";
+    const notice = externalAccessState.cloudflaredNotice || "Túnel público Cloudflared indisponível. Para habilitar HTTPS público fora da sua rede, instale via: winget install Cloudflare.cloudflared";
+
+    detailsEl.innerHTML = `
+      <div class="info-banner" style="display:flex;flex-direction:column;gap:8px;">
+        ${pubUrl ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1;">
+              <strong>URL Pública (Cloudflared):</strong><br>
+              <span class="mono" id="lblExtPublicLink" style="font-size:11.5px;word-break:break-all;color:var(--neon-cyan);">${esc(pubUrl)}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-neon" id="btnCopyExternalPublicLink">${svgIcon("copy", 12)} Copiar Link</button>
+          </div>
+        ` : `
+          <div style="font-size:12px;color:var(--warn);">${esc(notice)}</div>
+        `}
+        ${lanUrl ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+            <div style="min-width:0;flex:1;">
+              <strong>URL Rede Local (Wi-Fi / LAN):</strong><br>
+              <span class="mono" id="lblExtLanLink" style="font-size:11.5px;word-break:break-all;">${esc(lanUrl)}</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="btnCopyExternalLanLink">${svgIcon("copy", 12)} Copiar Link</button>
+          </div>
+        ` : ""}
+        <div style="font-size:11px;color:var(--muted);">
+          Porta: <span class="mono">${esc(externalAccessState.port || 4790)}</span> • Token ativo • Clientes conectados: <strong id="lblExtClients">${Number(externalAccessState.clientsCount || 0)}</strong>
+        </div>
+      </div>
+    `;
+
+    detailsEl.querySelector("#btnCopyExternalPublicLink")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(pubUrl);
+        ui.toast("Link público Cloudflared copiado!");
+      } catch (_) {
+        ui.toast("Não foi possível copiar automaticamente.");
+      }
+    });
+    detailsEl.querySelector("#btnCopyExternalLanLink")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(lanUrl);
+        ui.toast("Link da rede local (LAN) copiado!");
+      } catch (_) {
+        ui.toast("Não foi possível copiar automaticamente.");
+      }
+    });
+  };
+
+  const refreshExternalAccessStatus = async () => {
+    if (!window.electronAPI?.getExternalAccessStatus) return;
+    try {
+      const st = await window.electronAPI.getExternalAccessStatus();
+      if (st && typeof st === "object") syncExternalAccessView(st);
+    } catch (_) {}
+  };
+  refreshExternalAccessStatus();
+
+  root.querySelector("#btnRefreshExternalStatus")?.addEventListener("click", async () => {
+    await refreshExternalAccessStatus();
+    ui.toast("Status do Acesso Externo atualizado.");
+  });
+
+  const btnToggleExtAccess = root.querySelector("#btnToggleExternalAccess");
+  if (btnToggleExtAccess) {
+    btnToggleExtAccess.onclick = async () => {
+      if (!window.electronAPI?.startExternalAccess) {
+        return ui.toast("Disponível apenas no app Desktop Electron.");
+      }
+      if (externalAccessState.running) {
+        btnToggleExtAccess.disabled = true;
+        try {
+          await window.electronAPI.stopExternalAccess?.();
+          syncExternalAccessView({ running: false, publicUrl: "", publicLink: "", lanLink: "", localLink: "", clientsCount: 0 });
+          ui.toast("Acesso Externo desligado.");
+        } catch (err) {
+          ui.toast(`Erro ao desligar Acesso Externo: ${err?.message || err}`);
+        } finally {
+          btnToggleExtAccess.disabled = false;
+        }
+        return;
+      }
+
+      const room = root.querySelector("#setRoom")?.value.trim() || settings.collabRoom || "sala-producao";
+      btnToggleExtAccess.disabled = true;
+      btnToggleExtAccess.textContent = "Iniciando Acesso Externo...";
+      try {
+        const res = await window.electronAPI.startExternalAccess({
+          room,
+          mode: "external",
+          separatePassword: Boolean(settings.separateRoomPassword),
+          initialState: { projects: store.state.projects, activeProjectId: store.state.activeProjectId }
+        });
+        if (!res?.ok) {
+          ui.toast(res?.message || res?.error || "Erro ao iniciar servidor de Acesso Externo.");
+          return;
+        }
+        syncExternalAccessView(res);
+        // Ao ligar o acesso externo o servidor pode ser religado em LAN: token novo?
+        if (!collab.connectedWs || (res.hostToken && collab.roomToken !== res.hostToken)) {
+          const joinRes = await collab.connectToRoom({
+            url: `ws://127.0.0.1:${res.port || 8787}/ws`,
+            room: res.room || room,
+            password: settings.collabPassword || "",
+            token: res.hostToken || "",
+            isHost: true
+          });
+          ui.toast(joinRes?.ok
+            ? "Sala hospedada e acesso externo online!"
+            : "Servidor ativo, mas não foi possível entrar como Host.");
+        } else {
+          ui.toast(res.publicLink
+            ? "Acesso Externo online com túnel Cloudflared!"
+            : "Acesso Externo online na rede local (LAN)!");
+        }
+        setTimeout(refreshExternalAccessStatus, 2500);
+      } catch (err) {
+        ui.toast(`Erro ao iniciar Acesso Externo: ${err?.message || err}`);
+      } finally {
+        btnToggleExtAccess.disabled = false;
+        syncExternalAccessView(externalAccessState);
+      }
+    };
+  }
+
+  root.querySelector("#btnCopyHostLink")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(hostJoinLink);
+      ui.toast("Link completo copiado! Envie para a equipe.");
+    } catch (_) {
+      ui.toast("Não foi possível copiar o link.");
+    }
+  });
+  root.querySelector("#btnShowHostTokens")?.addEventListener("click", () => {
+    const box = root.querySelector("#hostTokensBox");
+    if (box) box.style.display = box.style.display === "none" ? "block" : "none";
+  });
+  root.querySelector("#setSeparatePassword")?.addEventListener("change", (e) => {
+    settings.separateRoomPassword = e.target.checked;
+    store.save(false, true);
+    ui.toast(e.target.checked
+      ? "Senha separada: o link não inclui a senha da sala."
+      : "Senha incluída no link completo.");
+    renderSettings(root, ui, appInfo, updaterState);
+  });
+
+  const renderExtUsers = async () => {
+    const host = root.querySelector("#extUsersList");
+    if (!host) return;
+    if (!window.electronAPI?.authListUsers) {
+      host.innerHTML = '<div style="font-size:11.5px;color:var(--muted);">Contas de acesso disponíveis apenas no app Desktop.</div>';
+      return;
+    }
+    const res = await window.electronAPI.authListUsers();
+    const users = res?.users || [];
+    host.innerHTML = users.length
+      ? users.map(u => `
+          <div style="display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;">
+            ${svgIcon("user", 12)}
+            <span style="flex:1;">${esc(u.username)}</span>
+            <span class="mono" style="font-size:10px;color:var(--muted);">${u.lastLoginAt ? "já entrou" : "nunca entrou"}</span>
+            <button type="button" class="icon-btn" data-ext-del-user="${esc(u.id)}" style="width:22px;height:22px;">${svgIcon("trash", 10)}</button>
+          </div>
+        `).join("")
+      : '<div style="font-size:11.5px;color:var(--muted);">Nenhuma conta criada. O link de convite continua funcionando.</div>';
+    host.querySelectorAll("[data-ext-del-user]").forEach(btn => {
+      btn.onclick = async () => {
+        const r = await window.electronAPI.authDeleteUser(btn.dataset.extDelUser);
+        if (r?.ok) { ui.toast("Conta removida."); renderExtUsers(); }
+        else ui.toast(r?.reason || "Falha ao remover conta.");
+      };
+    });
+  };
+  renderExtUsers();
+
+  const renderDriveStatus = async () => {
+    const box = root.querySelector("#driveStatusText");
+    if (!box) return;
+    if (!window.electronAPI?.driveStatus) {
+      box.textContent = "Drive disponível apenas no app Desktop.";
+      return;
+    }
+    const st = await window.electronAPI.driveStatus();
+    box.innerHTML = st.connected
+      ? '<span style="color:#22c55e;">● Conectado</span> • backup manual/automático por arquivo'
+      : (st.configured
+        ? '<span style="color:#f59e0b;">● Credenciais salvas, conta não conectada</span>'
+        : '<span style="color:var(--muted);">○ Não configurado</span>');
+  };
+  renderDriveStatus();
+  root.querySelector("#btnDriveSaveConfig")?.addEventListener("click", async () => {
+    if (!window.electronAPI?.driveSetConfig) return ui.toast("Disponível apenas no app Desktop.");
+    const clientId = root.querySelector("#driveClientId")?.value.trim() || "";
+    const clientSecret = root.querySelector("#driveClientSecret")?.value || "";
+    if (!clientId) return ui.toast("Informe o Client ID do Google.");
+    await window.electronAPI.driveSetConfig(clientId, clientSecret);
+    ui.toast("Credenciais do Drive salvas no app Desktop.");
+    renderDriveStatus();
+  });
+  root.querySelector("#btnDriveConnect")?.addEventListener("click", async () => {
+    if (!window.electronAPI?.driveConnect) return ui.toast("Disponível apenas no app Desktop.");
+    ui.toast("Abrindo autorização do Google no navegador…");
+    const res = await window.electronAPI.driveConnect();
+    if (res?.ok) { ui.toast("Google Drive conectado!"); renderDriveStatus(); }
+    else ui.toast(res?.reason || "Não foi possível conectar o Drive.");
+  });
+
+  root.querySelector("#btnExtCreateUser")?.addEventListener("click", async () => {
+    const username = root.querySelector("#extNewUser")?.value.trim() || "";
+    const password = root.querySelector("#extNewPass")?.value || "";
+    if (!window.electronAPI?.authCreateUser) return ui.toast("Disponível apenas no app Desktop.");
+    const res = await window.electronAPI.authCreateUser(username, password);
+    if (!res?.ok) return ui.toast(res?.reason || "Não foi possível criar a conta.");
+    root.querySelector("#extNewUser").value = "";
+    root.querySelector("#extNewPass").value = "";
+    ui.toast(`Conta "${username}" criada para acesso no navegador.`);
+    renderExtUsers();
+  });
+
   root.querySelector("#setTheme").onchange = (e) => { settings.theme = e.target.value; ui.applySettings(); store.save(false); };
   root.querySelector("#setScreenMode").onchange = (e) => { settings.screenMode = e.target.value; store.save(false, true); window.electronAPI?.setWindowMode?.(settings.screenMode); };
   root.querySelector("#setDensity")?.addEventListener("change", (e) => {
@@ -1507,10 +1858,6 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
   };
 
   // ==================== AUTO-BACKUP, REMINDERS & SYSTEM SHORTCUT HANDLERS ====================
-  root.querySelector("#btnManagePhases")?.addEventListener("click", () => {
-    if (typeof ui.openPhasesManagerModal === "function") ui.openPhasesManagerModal();
-    else ui.toast("Gerenciador de Fases do Projeto disponível na próxima atualização do shell.");
-  });
   root.querySelector("#btnOpenShortcutsFromSettings")?.addEventListener("click", () => {
     if (typeof ui.openShortcutsModal === "function") ui.openShortcutsModal();
     else ui.toast("Pressione '?' para ver os atalhos de teclado.");

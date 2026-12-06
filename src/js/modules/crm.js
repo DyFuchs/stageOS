@@ -3,7 +3,7 @@ import { esc, uid } from "../utils/helpers.js";
 import { svgIcon } from "../utils/icons.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
-import { fetchShotgunEvents, syncShotgunToProject, parseShotgunSpreadsheet, applyShotgunImportToProject } from "../utils/shotgun.js";
+import { fetchShotgunEvents, syncShotgunToProject, parseShotgunSpreadsheetFile, applyShotgunImportToProject } from "../utils/shotgun.js";
 
 const DEFAULT_CRM_CATEGORIES = [
   "Artista",
@@ -1625,8 +1625,8 @@ function openCrmShotgunModal(ui) {
       csvInp.onchange = async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
-        const txt = await f.text();
-        const parsed = parseShotgunSpreadsheet(f.name, txt);
+        const payload = /\.xlsx?$/i.test(f.name) ? await f.arrayBuffer() : await f.text();
+        const parsed = await parseShotgunSpreadsheetFile(f.name, payload);
         if (!parsed.ok) { errMsg = parsed.error; parsedCsv = null; }
         else { errMsg = ""; parsedCsv = parsed; }
         renderBody(body);

@@ -1,6 +1,9 @@
 import { DEFAULT_LAYOUT_PROFILES, createDemoPackProject } from "./templates.js";
 
-const STORAGE_KEY = "stageos_db_v4";
+const LEGACY_STORAGE_KEY = "stageos_db_v4";
+const STORAGE_PREFIX = "stageos_db_v8::";
+const GUEST_STORAGE_KEY = "stageos_db_v8::guest";
+const ACCOUNTS_KEY = "stageos_accounts_v8";
 const PEER_COLORS = ["#a855f7", "#ff2a85", "#38bdf8", "#f59e0b", "#00f0b5"];
 
 export const DEFAULT_KANBAN_PRESETS = [
@@ -78,8 +81,19 @@ export const DEFAULT_PROJECT_PHASES = [
   { id: "ph-4", name: "04 — Pós-Produção",  color: "#f59e0b", order: 3 }
 ];
 
-export const DEFAULT_SHOTGUN_API_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJtZW1iZXJJZCI6ODY3NjEsIm9yZ2FuaXplcklkIjoyNjIxNDUsImlhdCI6MTc5NDY4MDIwNH0.ZrKgfLbce0i4xP_l9UQBaqX69b_uZxGn3DhCTtkwuOo";
-export const DEFAULT_SHOTGUN_ORGANIZER_ID = "262145";
+// Credenciais NUNCA ficam no código. O usuário informa a chave em Configurações.
+export const DEFAULT_SHOTGUN_API_KEY = "";
+export const DEFAULT_SHOTGUN_ORGANIZER_ID = "";
+
+export const DEFAULT_TEMPLATE_BUNDLES = {
+  task: [],
+  finance: [],
+  calendar: [],
+  text: [],
+  tagset: [],
+  personal: [],
+  team: []
+};
 
 export const DEFAULT_SHORTCUTS = {
   commandPalette: "Ctrl+K",
@@ -138,36 +152,55 @@ function getParams() {
   return new URLSearchParams(window.location.search);
 }
 
-function getSessionIdentity(savedUser) {
+function newId(prefix) {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function loadAccountsRegistry() {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && Array.isArray(parsed.list)) {
+      if (!parsed.deviceId) parsed.deviceId = newId("dev");
+      return parsed;
+    }
+  } catch (_) {}
+  return { deviceId: newId("dev"), activeUserId: null, list: [] };
+}
+
+function saveAccountsRegistry(registry) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(registry));
+  } catch (_) {}
+}
+
+function buildSession(account, savedUser = {}, clean = false) {
   let sid = sessionStorage.getItem("stageos_session_id");
   if (!sid) {
     sid = "sess-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
     sessionStorage.setItem("stageos_session_id", sid);
   }
-  const params = getParams();
-  const peerTag = params.get("peer");
-  const isClean = params.get("clean") === "1";
-  if (peerTag) {
-    const color = PEER_COLORS[parseInt(peerTag, 10) % PEER_COLORS.length] || "#ff2a85";
-    return {
-      sessionId: sid,
-      name: `Convidado #${peerTag}`,
-      email: "",
-      color,
-      loggedIn: false,
-      isTestPeer: true,
-      isCleanWindow: isClean
-    };
-  }
+  const color = account?.color || savedUser?.color || "#00f0b5";
   return {
     sessionId: sid,
-    name: savedUser?.name || "Produtor(a)",
-    email: savedUser?.email || "",
-    color: savedUser?.color || "#00f0b5",
-    loggedIn: false,
+    userId: account?.userId || savedUser?.userId || null,
+    name: account?.name || savedUser?.name || "Produtor(a)",
+    email: account?.email || savedUser?.email || "",
+    color,
+    avatar: account?.avatar || savedUser?.avatar || "",
+    loggedIn: Boolean(account),
     isTestPeer: false,
-    isCleanWindow: false
+    isCleanWindow: clean
   };
+}
+
+function normalizeMemberIdentity(member, index) {
+  if (!member || typeof member !== "object") return member;
+  if (!member.userId) member.userId = member.userId || null;
+  if (!member.id) member.id = member.userId || member.name || `m-${index}`;
+  if (!Array.isArray(member.aliases)) member.aliases = [];
+  if (member.claimed === undefined) member.claimed = Boolean(member.userId || member.isLocalOwner);
+  return member;
 }
 
 function getISOWeekKey(date = new Date()) {
@@ -288,6 +321,19 @@ export function migrateProject(proj) {
   if (!Array.isArray(proj.taskSavedFilters)) proj.taskSavedFilters = [];
   if (!Array.isArray(proj.agentActionLog)) proj.agentActionLog = [];
   if (!Array.isArray(proj.sidebarFavorites)) proj.sidebarFavorites = [];
+  if (!Array.isArray(proj.fileFolders)) proj.fileFolders = [];
+  if (!Number.isFinite(Number(proj.rev))) proj.rev = 0;
+  if (typeof proj.hostId !== "string") proj.hostId = "";
+  if (Array.isArray(proj.team?.members)) {
+    proj.team.members = proj.team.members.map(normalizeMemberIdentity);
+  }
+  (proj.files || []).forEach(f => {
+    if (!f || typeof f !== "object") return;
+    if (f.folderId === undefined) f.folderId = null;
+    if (!f.syncPolicy) f.syncPolicy = "manual";
+    if (!f.syncState) f.syncState = "idle";
+    if (!Array.isArray(f.tags)) f.tags = [];
+  });
 
   // Project Phases migration
   if (!Array.isArray(proj.phases) || !proj.phases.length) {
@@ -355,7 +401,10 @@ function createEmptyState() {
     activeKanbanPresetId: DEFAULT_KANBAN_PRESETS[0].id,
     kanbanPresets: structuredClone(DEFAULT_KANBAN_PRESETS),
     richTemplates: structuredClone(DEFAULT_RICH_TEMPLATES),
+    rooms: [],
+    templates: structuredClone(DEFAULT_TEMPLATE_BUNDLES),
     user: {
+      userId: null,
       name: "Produtor(a)",
       email: "",
       color: "#00f0b5",
@@ -486,13 +535,31 @@ function migrateState(raw) {
   const merged = {
     ...def,
     ...raw,
-    version: 7,
+    version: 8,
     richTemplates: Array.isArray(raw.richTemplates) && raw.richTemplates.length
       ? raw.richTemplates.filter(t => t && typeof t === "object")
       : structuredClone(DEFAULT_RICH_TEMPLATES),
+    rooms: Array.isArray(raw.rooms)
+      ? raw.rooms.filter(r => r && typeof r === "object" && r.ws).map(r => ({
+          id: String(r.id || ""),
+          ws: String(r.ws || ""),
+          room: String(r.room || ""),
+          name: String(r.name || r.room || "Sala"),
+          hostId: String(r.hostId || ""),
+          token: String(r.token || ""),
+          guestToken: String(r.guestToken || ""),
+          password: String(r.password || ""),
+          lastUsedAt: Number(r.lastUsedAt) || 0
+        }))
+      : [],
+    templates: {
+      ...structuredClone(DEFAULT_TEMPLATE_BUNDLES),
+      ...(raw.templates && typeof raw.templates === "object" ? raw.templates : {})
+    },
     user: {
       ...def.user,
       ...rawUser,
+      userId: rawUser.userId || null,
       bio: typeof rawUser.bio === "string" ? rawUser.bio : "",
       avatar: typeof rawUser.avatar === "string" ? rawUser.avatar : "",
       socials: Array.isArray(rawUser.socials)
@@ -596,22 +663,201 @@ function migrateState(raw) {
 class Store {
   constructor() {
     this.listeners = new Set();
-    const isClean = getParams().get("clean") === "1";
-    this.storage = isClean ? sessionStorage : localStorage;
+    const params = getParams();
+    const isClean = params.get("clean") === "1";
+    this.isCleanWindow = isClean;
+    this.accounts = loadAccountsRegistry();
+    const requestedUid = params.get("uid");
+    const account = requestedUid
+      ? this.accounts.list.find(a => a.userId === requestedUid) || null
+      : (this.accounts.list.find(a => a.userId === this.accounts.activeUserId) || null);
+    this.account = account;
+    this.userId = account?.userId || null;
+    this.isGuestWindow = !this.account;
+    this.storage = isClean && !this.account ? sessionStorage : localStorage;
+    this.storageKey = this.userId ? STORAGE_PREFIX + this.userId : GUEST_STORAGE_KEY;
     this.state = this.load();
-    this.session = getSessionIdentity(this.state.user);
+    this.session = buildSession(this.account, this.state.user, isClean);
+    this.state.user.userId = this.userId;
     this.metricsTimer = null;
     this.autoPromoteTimer = null;
     this._undoStacks = new Map(); // projectId -> [{ label, snapshot }]
     this._redoStacks = new Map(); // projectId -> [{ label, snapshot }]
+    this.migrateLegacyFileFolders();
+  }
+
+  // ==================== ACCOUNTS (LOGIN PERSISTENTE) ====================
+  getAccounts() {
+    return this.accounts;
+  }
+
+  getAccount(userId = this.userId) {
+    return this.accounts.list.find(a => a.userId === userId) || null;
+  }
+
+  persistAccounts() {
+    saveAccountsRegistry(this.accounts);
+  }
+
+  createAccount({ name, email = "", color = "#00f0b5", avatar = "" } = {}) {
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return null;
+    const existing = this.accounts.list.find(a => a.name.toLowerCase() === cleanName.toLowerCase() && !a.claimedFromMember);
+    if (existing) return existing;
+    const account = {
+      userId: newId("usr"),
+      name: cleanName,
+      email: String(email || ""),
+      color,
+      avatar: String(avatar || ""),
+      createdAt: Date.now(),
+      lastLoginAt: Date.now()
+    };
+    this.accounts.list.push(account);
+    this.accounts.activeUserId = account.userId;
+    this.persistAccounts();
+    const carry = this.state;
+    this.account = account;
+    this.userId = account.userId;
+    this.isGuestWindow = false;
+    this.storage = localStorage;
+    this.storageKey = STORAGE_PREFIX + account.userId;
+    const loaded = this.load();
+    this.state = loaded;
+    if (!this.state.projects.length && carry?.projects?.length) {
+      this.state.projects = carry.projects;
+      this.state.activeProjectId = carry.activeProjectId;
+      this.state.rooms = carry.rooms || [];
+    }
+    this.state.user = {
+      ...(this.state.user || {}),
+      userId: account.userId,
+      name: account.name,
+      email: account.email,
+      color: account.color,
+      avatar: account.avatar || this.state.user?.avatar || "",
+      loggedIn: true
+    };
+    this.session = buildSession(account, this.state.user, this.isCleanWindow);
+    this.state.onboardingDone = true;
+    this.save(true);
+    return account;
+  }
+
+  loginAccount(userId) {
+    const account = this.getAccount(userId);
+    if (!account) return false;
+    this.account = account;
+    this.accounts.activeUserId = account.userId;
+    account.lastLoginAt = Date.now();
+    this.persistAccounts();
+    this.userId = account.userId;
+    this.isGuestWindow = false;
+    this.storage = localStorage;
+    this.storageKey = STORAGE_PREFIX + account.userId;
+    this.state = this.load();
+    this.state.user = {
+      ...(this.state.user || {}),
+      userId: account.userId,
+      name: account.name,
+      email: account.email || this.state.user?.email || "",
+      color: account.color || this.state.user?.color || "#00f0b5",
+      avatar: account.avatar || this.state.user?.avatar || "",
+      loggedIn: true
+    };
+    this.session = buildSession(account, this.state.user, this.isCleanWindow);
+    this.save(true);
+    return true;
+  }
+
+  updateAccountProfile(patch = {}) {
+    if (!this.account) return null;
+    if (patch.name) this.account.name = String(patch.name).trim() || this.account.name;
+    if (patch.email !== undefined) this.account.email = String(patch.email || "");
+    if (patch.color) this.account.color = patch.color;
+    if (patch.avatar !== undefined) this.account.avatar = String(patch.avatar || "");
+    this.persistAccounts();
+    this.session.name = this.account.name;
+    this.session.email = this.account.email;
+    this.session.color = this.account.color;
+    this.session.avatar = this.account.avatar;
+    return this.account;
+  }
+
+  logoutAccount() {
+    if (this.account) this.accounts.activeUserId = null;
+    this.persistAccounts();
+    this.account = null;
+    this.userId = null;
+    this.isGuestWindow = true;
+    this.storage = sessionStorage;
+    this.storageKey = GUEST_STORAGE_KEY;
+    this.state = createEmptyState();
+    this.session = buildSession(null, {}, true);
+    this.save(true);
+  }
+
+  // ==================== SALAS SALVAS (1 CLIQUE) ====================
+  saveRoom(room = {}) {
+    const ws = String(room.ws || "").trim();
+    const roomName = String(room.room || "").trim();
+    if (!ws || !roomName) return null;
+    if (!Array.isArray(this.state.rooms)) this.state.rooms = [];
+    const key = `${ws}|${roomName}`;
+    let entry = this.state.rooms.find(r => `${r.ws}|${r.room}` === key);
+    if (!entry) {
+      entry = { id: newId("room"), ws, room: roomName };
+      this.state.rooms.push(entry);
+    }
+    Object.assign(entry, {
+      name: String(room.name || entry.name || roomName),
+      hostId: String(room.hostId || entry.hostId || ""),
+      token: String(room.token || entry.token || ""),
+      guestToken: String(room.guestToken || entry.guestToken || ""),
+      password: room.password !== undefined ? String(room.password || "") : entry.password,
+      lastUsedAt: Date.now()
+    });
+    if (this.state.rooms.length > 30) {
+      this.state.rooms = this.state.rooms.sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0)).slice(0, 30);
+    }
+    this.save(true);
+    return entry;
+  }
+
+  deleteRoom(roomId) {
+    this.state.rooms = (this.state.rooms || []).filter(r => r.id !== roomId);
+    this.save(true);
+  }
+
+  migrateLegacyFileFolders() {
+    for (const proj of this.state.projects || []) {
+      if (!Array.isArray(proj.fileFolders)) proj.fileFolders = [];
+      (proj.files || []).forEach(f => {
+        if (f && f.folderId === undefined) f.folderId = null;
+      });
+    }
   }
 
   load() {
     try {
-      const raw = this.storage.getItem(STORAGE_KEY);
+      const raw = this.storage.getItem(this.storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         return migrateState(parsed);
+      }
+      if (this.storage !== localStorage) {
+        const sessionRaw = sessionStorage.getItem(this.storageKey);
+        if (sessionRaw) return migrateState(JSON.parse(sessionRaw));
+        return createEmptyState();
+      }
+      // Primeira execução da v1.6: importa a base antiga para a conta ativa.
+      if (this.userId) {
+        const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+        if (legacy) {
+          const migrated = migrateState(JSON.parse(legacy));
+          localStorage.setItem(this.storageKey, JSON.stringify(migrated));
+          return migrated;
+        }
       }
     } catch (e) {
       console.error("Failed loading DB, falling back to clean state:", e);
@@ -621,7 +867,7 @@ class Store {
 
   save(broadcast = true, silent = false) {
     try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      this.storage.setItem(this.storageKey, JSON.stringify(this.state));
     } catch (e) {
       console.error("Failed persisting DB:", e);
     }
